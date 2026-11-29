@@ -4,7 +4,7 @@ import { api, buildAuthedUrl } from "../api/client";
 import { useStudioStore } from "../store/useStudioStore";
 
 export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: string; onSelect: (path: string) => void }) {
-  const { figures, figureAnnotations, addFigureAnnotation, setToast } = useStudioStore();
+  const { figures, figureAnnotations, addFigureAnnotation, setChatDraft, setRightPaneTab, setToast } = useStudioStore();
   const [comparisonPath, setComparisonPath] = useState("");
   const [inspectOpen, setInspectOpen] = useState(false);
   const [mode, setMode] = useState<"single" | "side" | "swipe">("single");
@@ -90,12 +90,18 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
 
   const hygiene = current?.layout_diagnostics?.hygiene || {};
   const typography = current?.layout_diagnostics?.typography || {};
+  const fixHints: string[] = Array.isArray(current?.layout_diagnostics?.fix_hints)
+    ? current!.layout_diagnostics!.fix_hints
+    : [];
   const hygieneChecks = [
-    { label: "无冗余堆叠副标题", warn: Boolean(hygiene.subtitle_detected_warning) },
-    { label: "无白底贴片遮挡", warn: Boolean(hygiene.callout_box_warning) },
+    { label: "无堆叠副标题", warn: Boolean(hygiene.subtitle_detected_warning) },
+    { label: "无白底贴片", warn: Boolean(hygiene.callout_box_warning) },
     { label: "无双刻度重叠", warn: Boolean(hygiene.duplicate_axis_ticks_warning) },
-    { label: "无文字出界裁切", warn: Boolean(hygiene.clipped_text_warning || hygiene.frame_overflow_warning) },
-    { label: "留白 Margin 均衡", warn: Boolean(current?.layout_diagnostics?.excessive_margin_warning) },
+    { label: "中国底图合规", warn: Boolean(hygiene.china_standard_map_warning) },
+    { label: "饰件无压盖", warn: Boolean(hygiene.chrome_overlap_warning) },
+    { label: "组件无拥挤", warn: Boolean(hygiene.component_crowding_warning) },
+    { label: "无文字裁切", warn: Boolean(hygiene.clipped_text_warning || hygiene.frame_overflow_warning) },
+    { label: "留白均衡", warn: Boolean(current?.layout_diagnostics?.excessive_margin_warning) },
   ];
 
   return (
@@ -282,6 +288,26 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
                 </div>
               )}
             </div>
+
+            {fixHints.length > 0 && (
+              <div className="space-y-1.5">
+                <h4 className="font-semibold text-amber-800">修复建议 ({fixHints.length})</h4>
+                {fixHints.map((hint, i) => (
+                  <div key={i} className="p-2 rounded bg-amber-50 border border-amber-200 space-y-1">
+                    <div className="text-[11px] text-amber-900 leading-snug">{hint}</div>
+                    <button
+                      onClick={() => {
+                        setChatDraft(`请修复图 ${current.name}：${hint}`);
+                        setRightPaneTab("chat");
+                      }}
+                      className="px-2 py-0.5 rounded bg-[#0f766e] text-white text-[10px]"
+                    >
+                      填入修复
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
 
             {current.svg_layers?.length > 0 && (
               <div>

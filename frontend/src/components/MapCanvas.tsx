@@ -1,40 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import maplibregl from "maplibre-gl";
-import {
-  AlertTriangle,
-  ArrowDown,
-  ArrowUp,
-  ArrowUpDown,
-  BoxSelect,
-  Check,
-  Crosshair,
-  Eye,
-  EyeOff,
-  Focus,
-  FolderPlus,
-  Hand,
-  Hexagon,
-  Layers,
-  Map as MapIcon,
-  ChevronDown,
-  Maximize2,
-  MousePointerClick,
-  Table2,
-  Trash2,
-  X,
-} from "lucide-react";
+import { Check, FolderPlus, Map as MapIcon, X } from "lucide-react";
 import { api } from "../api/client";
 import { useStudioStore } from "../store/useStudioStore";
 import { formatLayerDisplayName, isValidWgs84Bbox } from "../utils/layerOrder";
-import type { BasemapKind, GeoJsonFeatureCollection, LayerItem, LayerRole } from "../types/studio";
-
-const mapTools = [
-  { id: "pan", icon: Hand, label: "漫游" },
-  { id: "identify", icon: Crosshair, label: "点查" },
-  { id: "bbox", icon: BoxSelect, label: "框选范围" },
-  { id: "polygon", icon: Hexagon, label: "绘制多边形" },
-  { id: "select_fid", icon: MousePointerClick, label: "点选要素" },
-] as const;
+import type { BasemapKind, GeoJsonFeatureCollection, LayerItem } from "../types/studio";
 
 function buildStyleSpec(basemap: BasemapKind): maplibregl.StyleSpecification {
   if (basemap === "offline") {
@@ -76,19 +46,6 @@ function rampFillExpression(layer: LayerItem): any {
 
 const SYSTEM_PREFIXES = ["ogis-user-aoi-", "ogis-highlight-"];
 
-const WARNING_LABELS: Record<string, string> = {
-  missing_crs: "缺少 CRS",
-  empty_features: "空图层 (0 要素)",
-  invalid_bounds: "范围非经纬度",
-  csv_preview_truncated: "CSV 仅预览前 5 万行",
-};
-
-const ROLE_SECTIONS: Array<{ role: LayerRole; title: string }> = [
-  { role: "result", title: "最终成果" },
-  { role: "input", title: "原始输入" },
-  { role: "intermediate", title: "中间过程" },
-];
-
 function extractBusinessLayerId(styleLayerId: string): string {
   const m = /^ogis-(.+)-(fill|line|pt|raster)$/.exec(styleLayerId);
   return m ? m[1] : styleLayerId.slice(5);
@@ -99,42 +56,33 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
     env,
     isTauri,
     layers,
+    activeLayerId,
     files,
+    attachedFiles,
     basemap,
     mapTool,
     fitBoundsSeq,
     fitBoundsTarget,
     identifyPopup,
-    selectedLayerPaths,
     selectedFids,
     attrLayerPath,
     drawnBboxWgs84,
     drawnGeometryGeojson,
-    orderPinned,
-    soloLayerId,
     highlightedFeature,
     pendingContainer,
-    setBasemap,
+    pickerOpen,
     setMapTool,
     setIdentifyPopup,
     setDrawnAoi,
     setClickedPoint,
     setSelectedFids,
-    toggleLayerVisible,
-    toggleLayerSolo,
-    setLayerOpacity,
-    moveLayer,
-    resetLayerOrder,
     removeLayer,
     zoomToLayer,
-    focusResultLayers,
     refreshLayerViewport,
     highlightAttributeRow,
     clearHighlight,
     setPendingContainer,
-    styleVectorLayerByField,
-    updateRasterStyle,
-    toggleLayerSelectedForContext,
+    setPickerOpen,
     addLayerByPath,
     attachAndAddLayer,
     setAttrLayerPath,
@@ -147,17 +95,13 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
   const viewportTimerRef = useRef<number | null>(null);
   const viewportControllersRef = useRef<Map<string, AbortController>>(new Map());
   const lastViewportRef = useRef<Map<string, { bbox: [number, number, number, number]; zoom: number }>>(new Map());
-  const prevHasResultRef = useRef(false);
 
   const [bboxRect, setBboxRect] = useState<[number, number, number, number] | null>(null);
   const [polyVerts, setPolyVerts] = useState<Array<[number, number]>>([]);
-  const [pickerOpen, setPickerOpen] = useState(false);
-
-  const [layersCollapsed, setLayersCollapsed] = useState(false);
-  const [groupOpen, setGroupOpen] = useState<Record<LayerRole, boolean>>({
-    result: true,
-    input: true,
-    intermediate: true,
+  const [cursorInfo, setCursorInfo] = useState<{ lon: number; lat: number; zoom: number }>({
+    lon: 118.8,
+    lat: 32.1,
+    zoom: 5.0,
   });
 
   // Attribute drawer state
@@ -166,17 +110,6 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
   const [attrPage, setAttrPage] = useState(1);
   const [attrTotal, setAttrTotal] = useState(0);
   const [attrQuery, setAttrQuery] = useState("");
-
-  // Auto-collapse intermediate section once final result layers appear
-  useEffect(() => {
-    const hasResult = layers.some((l) => l.role === "result");
-    if (hasResult && !prevHasResultRef.current) {
-      setGroupOpen((prev) => ({ ...prev, result: true, intermediate: false }));
-    } else if (!hasResult && prevHasResultRef.current) {
-      setGroupOpen((prev) => ({ ...prev, intermediate: true }));
-    }
-    prevHasResultRef.current = hasResult;
-  }, [layers]);
 
   // Initialize MapLibre
   useEffect(() => {
@@ -191,7 +124,24 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
     map.addControl(new maplibregl.NavigationControl({ showCompass: true }), "bottom-right");
     map.addControl(new maplibregl.ScaleControl({ maxWidth: 120, unit: "metric" }), "bottom-left");
     const onStyleLoad = () => syncMapLayers();
+    const onMoveCursor = (ev: maplibregl.MapMouseEvent) => {
+      setCursorInfo({
+        lon: ev.lngLat.lng,
+        lat: ev.lngLat.lat,
+        zoom: map.getZoom(),
+      });
+    };
+    const onZoomUpdate = () => {
+      const c = map.getCenter();
+      setCursorInfo((prev) => ({
+        lon: prev?.lon ?? c.lng,
+        lat: prev?.lat ?? c.lat,
+        zoom: map.getZoom(),
+      }));
+    };
     map.on("style.load", onStyleLoad);
+    map.on("mousemove", onMoveCursor);
+    map.on("zoomend", onZoomUpdate);
     mapRef.current = map;
     const observer = new ResizeObserver(() => {
       if (map.getContainer().clientWidth > 0) map.resize();
@@ -200,6 +150,8 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
 
     return () => {
       map.off("style.load", onStyleLoad);
+      map.off("mousemove", onMoveCursor);
+      map.off("zoomend", onZoomUpdate);
       if (viewportTimerRef.current !== null) {
         window.clearTimeout(viewportTimerRef.current);
       }
@@ -665,13 +617,17 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
     syncMapLayers();
   };
 
-  const spatialFiles = files.filter(
-    (f) => f.is_spatial || (!f.is_dir && f.name.toLowerCase().endsWith(".csv"))
+  const spatialFiles = Array.from(
+    new Map(
+      [...attachedFiles, ...files]
+        .filter((f) => f.is_spatial || f.kind === "vector" || f.kind === "raster" || (!f.is_dir && f.name.toLowerCase().endsWith(".csv")))
+        .map((f) => [f.path, f])
+    ).values()
   );
 
   const openData = async () => {
     if (!isTauri) {
-      setPickerOpen((open) => !open);
+      setPickerOpen(!pickerOpen);
       return;
     }
     try {
@@ -682,72 +638,43 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
     }
   };
   const showStart = layers.length === 0 && basemap === "offline" && mapTool === "pan" && !pickerOpen;
+  const activeVecLayer =
+    layers.find((l) => l.id === activeLayerId && l.kind === "vector") ??
+    layers.find((l) => l.kind === "vector") ??
+    null;
 
   return (
     <div className="map-workspace h-full flex flex-col relative">
-      {/* Map Toolbar */}
-      <div className="map-tools bg-white border-b border-slate-200 px-3 flex items-center justify-between gap-2 text-xs shrink-0">
-        <div className="flex items-center gap-1">
-          <select className="compact-map-tool" aria-label="地图工具" value={mapTool} onChange={(e) => {
-            const tool = mapTools.find((item) => item.id === e.target.value);
-            if (tool) setMapTool(tool.id);
-          }}>
-            {mapTools.map((tool) => <option key={tool.id} value={tool.id}>{tool.label}</option>)}
-          </select>
-          {mapTools.map((t) => {
-            const Icon = t.icon;
-            return (
-              <button
-                key={t.id}
-                title={t.label} aria-label={t.label} aria-pressed={mapTool === t.id}
-                onClick={() => setMapTool(t.id)}
-                className={`px-2 py-1 rounded flex items-center gap-1 transition cursor-pointer ${
-                  mapTool === t.id ? "bg-sky-50 text-sky-800 ring-1 ring-sky-200" : "text-slate-600 hover:bg-slate-100"
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{t.label}</span>
-              </button>
-            );
-          })}
-          {mapTool === "polygon" && polyVerts.length >= 3 && (
-            <button onClick={finishPolygon} className="ml-1 px-2 py-1 rounded bg-indigo-600 text-white flex items-center gap-1 cursor-pointer">
-              <Check className="w-3.5 h-3.5" /> 完成绘区 ({polyVerts.length})
-            </button>
-          )}
-        </div>
-
-        <div className="flex items-center gap-2">
-          <select
-            aria-label="底图" value={basemap}
-            onChange={(e) => setBasemap(e.target.value as BasemapKind)}
-            className="border border-slate-300 rounded px-2 py-1 text-xs bg-white"
-          >
-            <option value="offline">离线底图</option>
-            <option value="positron">浅色 Carto 底图</option>
-            <option value="dark">深色 Carto 底图</option>
-            <option value="osm">OpenStreetMap</option>
-          </select>
-
-          <button
-            onClick={openData}
-            className="load-data-button"
-          >
-            <FolderPlus className="w-3.5 h-3.5" /> 加载数据
-          </button>
-        </div>
-      </div>
-
       <div className="flex-1 relative min-h-0">
-        <div data-north={env?.preferences?.north_style} data-scale={env?.preferences?.scale_style} ref={containerRef} className={`w-full h-full ${mapTool !== "pan" ? "cursor-crosshair" : ""}`} />
+        <div
+          data-north={env?.preferences?.north_style}
+          data-scale={env?.preferences?.scale_style}
+          ref={containerRef}
+          className={`w-full h-full ${mapTool !== "pan" ? "cursor-crosshair" : ""}`}
+        />
+
+        {mapTool === "polygon" && polyVerts.length >= 3 && (
+          <button
+            onClick={finishPolygon}
+            className="absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-full bg-[#0f766e] hover:bg-[#115e59] text-white text-xs font-medium shadow-lg flex items-center gap-1.5 cursor-pointer"
+          >
+            <Check className="w-3.5 h-3.5" /> 完成绘区 ({polyVerts.length})
+          </button>
+        )}
 
         {showStart && (
-          <div className="map-start">
-            <div className="map-start-content">
-              <div className="map-mark"><MapIcon size={36} strokeWidth={1.4}/></div>
-              <h1>加载第一个图层</h1>
-              <p>{isTauri ? "选择空间数据文件，或将文件拖到地图上。" : "从工作目录选择矢量或栅格数据，在地图上查看。"}</p>
-              <button onClick={openData}><FolderPlus size={17}/>{isTauri ? "选择空间数据" : "从工作目录加载"}</button>
+          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+            <div className="pointer-events-auto flex flex-col items-center gap-3 p-6 rounded-lg bg-white/85 backdrop-blur-xs border border-[#d8e0dc]">
+              <div className="w-12 h-12 rounded-md bg-[#eaf5f3] border border-[#99d5cd] text-[#0f766e] flex items-center justify-center">
+                <MapIcon size={24} strokeWidth={1.5} />
+              </div>
+              <button
+                onClick={openData}
+                className="px-4 py-1.5 rounded bg-[#0f766e] hover:bg-[#115e59] text-white text-xs font-medium flex items-center gap-1.5"
+              >
+                <FolderPlus size={14} />
+                <span>{isTauri ? "加载空间数据" : "从工作区加载数据"}</span>
+              </button>
             </div>
           </div>
         )}
@@ -761,193 +688,9 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
               width: Math.abs(bboxRect[2] - bboxRect[0]),
               height: Math.abs(bboxRect[3] - bboxRect[1]),
             }}
-            className="absolute border-2 border-indigo-600 bg-indigo-500/15 pointer-events-none z-10"
+            className="absolute border-2 border-[#0f766e] bg-[#0f766e]/15 pointer-events-none z-10"
           />
         )}
-
-        {/* Floating Layer Manager */}
-        <div className={`absolute top-3 left-3 z-10 ${layers.length && !layersCollapsed ? "w-72" : "w-auto"} max-h-[72%] bg-white/95 backdrop-blur rounded-xl shadow-lg border border-slate-200 flex flex-col overflow-hidden text-xs`}>
-          <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-1 font-semibold text-slate-700">
-            <button disabled={!layers.length} aria-expanded={layers.length > 0 && !layersCollapsed} onClick={() => setLayersCollapsed(!layersCollapsed)} className="flex items-center gap-1.5 cursor-pointer">
-              <Layers className="w-3.5 h-3.5 text-sky-600" /> 图层 {layers.length} {layers.length > 0 && <ChevronDown size={13} className={layersCollapsed ? "-rotate-90" : ""}/>}
-            </button>
-            {layers.length > 0 && !layersCollapsed && (
-              <div className="flex items-center gap-1">
-                <button
-                  onClick={focusResultLayers}
-                  title="聚焦当前成果范围"
-                  className="p-1 rounded hover:bg-slate-200/70 text-slate-600 cursor-pointer"
-                >
-                  <Focus className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  onClick={resetLayerOrder}
-                  title="按制图规范重排图层 (点 > 线 > 面 > 栅格)"
-                  className={`p-1 rounded hover:bg-slate-200/70 cursor-pointer ${orderPinned ? "text-amber-600 bg-amber-50" : "text-slate-600"}`}
-                >
-                  <ArrowUpDown className="w-3.5 h-3.5" />
-                </button>
-                {spatialFiles.length > 0 && (
-                  <button onClick={() => setPickerOpen((v) => !v)} className="text-[11px] font-normal text-sky-600 hover:underline cursor-pointer pl-1">
-                    工作区数据 ({spatialFiles.length})
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-
-          {layers.length > 0 && !layersCollapsed && (
-            <div className="overflow-y-auto p-2 space-y-2.5">
-              {ROLE_SECTIONS.map(({ role, title }) => {
-                const groupLayers = layers.filter((l) => l.role === role);
-                if (!groupLayers.length) return null;
-                const isOpen = groupOpen[role];
-                return (
-                  <div key={role} className="space-y-1.5">
-                    <button
-                      onClick={() => setGroupOpen((prev) => ({ ...prev, [role]: !prev[role] }))}
-                      className="w-full flex items-center justify-between px-1 py-0.5 text-[11px] font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
-                    >
-                      <span>{title} ({groupLayers.length})</span>
-                      <ChevronDown size={12} className={`transition ${isOpen ? "" : "-rotate-90"}`} />
-                    </button>
-                    {isOpen && groupLayers.map((lyr) => {
-                      const idx = layers.findIndex((x) => x.id === lyr.id);
-                      const validBounds = isValidWgs84Bbox(lyr.fullBboxWgs84 || lyr.bboxWgs84);
-                      const isSolo = soloLayerId === lyr.id;
-                      return (
-                        <div key={lyr.id} className="p-2 rounded-lg border border-slate-200 bg-white space-y-1.5">
-                          <div className="flex items-center justify-between gap-1">
-                            <button onClick={() => toggleLayerVisible(lyr.id)} className="flex items-center gap-1.5 min-w-0 font-medium text-slate-800 cursor-pointer">
-                              {lyr.visible ? <Eye className="w-3.5 h-3.5 text-sky-600 shrink-0" /> : <EyeOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />}
-                              <span className="truncate" title={lyr.path}>{lyr.name}</span>
-                            </button>
-                            <div className="flex items-center gap-0.5 shrink-0 text-slate-400">
-                              <button
-                                onClick={() => toggleLayerSolo(lyr.id)}
-                                title={isSolo ? "退出独显" : "独显此图层"}
-                                className={`px-1 rounded text-[10px] font-semibold cursor-pointer ${isSolo ? "bg-amber-500 text-white" : "hover:bg-slate-100 hover:text-slate-700"}`}
-                              >
-                                S
-                              </button>
-                              <button
-                                disabled={!validBounds}
-                                onClick={() => zoomToLayer(lyr.fullBboxWgs84 || lyr.bboxWgs84)}
-                                title={validBounds ? "缩放到图层" : "无有效 WGS84 范围"}
-                                className="p-0.5 hover:text-slate-700 disabled:opacity-30 cursor-pointer"
-                              >
-                                <Maximize2 className="w-3 h-3" />
-                              </button>
-                              {lyr.kind === "vector" && (
-                                <button onClick={() => setAttrLayerPath(lyr.path)} title="查看属性表" className="p-0.5 hover:text-slate-700 cursor-pointer">
-                                  <Table2 className="w-3 h-3" />
-                                </button>
-                              )}
-                              {idx > 0 && (
-                                <button onClick={() => moveLayer(lyr.id, -1)} title="上移一层" className="p-0.5 hover:text-slate-700 cursor-pointer">
-                                  <ArrowUp className="w-3 h-3" />
-                                </button>
-                              )}
-                              {idx < layers.length - 1 && (
-                                <button onClick={() => moveLayer(lyr.id, 1)} title="下移一层" className="p-0.5 hover:text-slate-700 cursor-pointer">
-                                  <ArrowDown className="w-3 h-3" />
-                                </button>
-                              )}
-                              <button onClick={() => removeLayer(lyr.id)} title="移除图层" className="p-0.5 hover:text-rose-600 cursor-pointer">
-                                <Trash2 className="w-3 h-3" />
-                              </button>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-2 text-[11px] text-slate-500">
-                            <span>透明</span>
-                            <input
-                              type="range"
-                              min={0.1}
-                              max={1}
-                              step={0.05}
-                              value={lyr.opacity}
-                              onChange={(e) => setLayerOpacity(lyr.id, Number(e.target.value))}
-                              className="flex-1 accent-sky-600"
-                            />
-                            <button
-                              onClick={() => toggleLayerSelectedForContext(lyr.path)}
-                              className={`px-1.5 py-0.5 rounded border text-[10px] cursor-pointer ${
-                                selectedLayerPaths.includes(lyr.path) ? "bg-sky-600 text-white border-sky-600" : "border-slate-300 text-slate-600"
-                              }`}
-                            >
-                              {selectedLayerPaths.includes(lyr.path) ? "已绑定" : "引用"}
-                            </button>
-                          </div>
-
-                          {lyr.kind === "vector" && lyr.fields.length > 0 && (
-                            <select
-                              value={lyr.styleField || ""}
-                              onChange={(e) => void styleVectorLayerByField(lyr.id, e.target.value || null)}
-                              className="w-full border border-slate-200 rounded px-1.5 py-0.5 text-[11px] bg-slate-50"
-                            >
-                              <option value="">单色填充 ({lyr.totalFeatures ?? "?"} 要素)</option>
-                              {lyr.fields.slice(0, 12).map((f) => (
-                                <option key={f} value={f}>按 {f} 分级设色</option>
-                              ))}
-                            </select>
-                          )}
-
-                          {lyr.kind === "raster" && (
-                            <div className="flex gap-1">
-                              <select
-                                value={lyr.band}
-                                onChange={(e) => updateRasterStyle(lyr.id, Number(e.target.value), lyr.colormap)}
-                                className="flex-1 border border-slate-200 rounded px-1 py-0.5 text-[11px] bg-slate-50"
-                              >
-                                {lyr.bandCount >= 3 && <option value={0}>RGB 合成</option>}
-                                {Array.from({ length: lyr.bandCount }, (_, i) => i + 1).map((b) => (
-                                  <option key={b} value={b}>波段 {b}</option>
-                                ))}
-                              </select>
-                              <select
-                                value={lyr.colormap}
-                                onChange={(e) => updateRasterStyle(lyr.id, lyr.band, e.target.value)}
-                                className="flex-1 border border-slate-200 rounded px-1 py-0.5 text-[11px] bg-slate-50"
-                              >
-                                <option value="viridis">Viridis</option>
-                                <option value="terrain">Terrain</option>
-                                <option value="RdYlBu">RdYlBu</option>
-                                <option value="magma">Magma</option>
-                                <option value="cividis">Cividis</option>
-                              </select>
-                            </div>
-                          )}
-
-                          {Boolean(lyr.warnings?.length) && (
-                            <div className="flex flex-wrap gap-1">
-                              {lyr.warnings!.map((w) => (
-                                <span key={w} className="inline-flex items-center gap-0.5 text-[10px] text-rose-700 bg-rose-50 border border-rose-200 px-1.5 py-0.5 rounded">
-                                  <AlertTriangle className="w-2.5 h-2.5" />
-                                  {WARNING_LABELS[w] || w}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-
-                          {(lyr.viewportLoading || lyr.truncated) && (
-                            <div className="text-[10px] text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded">
-                              {lyr.viewportLoading
-                                ? "正在加载当前视口细节…"
-                                : lyr.viewportReturned !== undefined
-                                ? `当前视口 ${lyr.viewportReturned} / 共 ${lyr.totalFeatures ?? "?"} 要素（缩放自动细化）`
-                                : "要素较多，缩放平移将按视口自动细化"}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
 
         {/* Active selection / highlight / AOI floating clear bar */}
         {(drawnBboxWgs84 || drawnGeometryGeojson || selectedFids.length > 0 || (highlightedFeature && !attrLayerPath)) && (
@@ -1078,6 +821,26 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
               </button>
             </div>
           </div>
+        )}
+      </div>
+
+      {/* Bottom ArcGIS Pro Status Strip */}
+      <div className="h-7 px-3 bg-[#f8faf9] border-t border-[#d8e0dc] flex items-center justify-between text-[11px] text-[#4b5b63] shrink-0">
+        <div className="flex items-center gap-3 font-mono truncate">
+          <span>Z{cursorInfo.zoom.toFixed(1)}</span>
+          <span>
+            {cursorInfo.lon.toFixed(4)}°E, {cursorInfo.lat.toFixed(4)}°N
+          </span>
+          <span>EPSG:4326</span>
+          {selectedFids.length > 0 && <span className="text-[#0f766e]">已选 {selectedFids.length}</span>}
+        </div>
+        {activeVecLayer && (
+          <button
+            onClick={() => setAttrLayerPath(attrLayerPath ? null : activeVecLayer.path)}
+            className="px-2 py-0.5 rounded border border-[#d8e0dc] bg-white hover:border-[#99d5cd] text-[#172126] text-[11px]"
+          >
+            {attrLayerPath ? "收起属性表" : "属性表"}
+          </button>
         )}
       </div>
 

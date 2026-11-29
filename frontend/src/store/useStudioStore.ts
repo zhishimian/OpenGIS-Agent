@@ -22,6 +22,7 @@ import type {
   MapToolMode,
   PendingContainer,
   PlanSnapshot,
+  RightPaneTab,
   SessionSummary,
   ToolActivity,
   UsageStats,
@@ -29,7 +30,7 @@ import type {
   WorkspaceTab,
 } from "../types/studio";
 
-const LAYER_COLORS = ["#1d4ed8", "#0d9488", "#b45309", "#7c3aed", "#dc2626", "#0369a1"];
+const LAYER_COLORS = ["#0f766e", "#1d4ed8", "#b45309", "#dc2626", "#7c3aed", "#0369a1"];
 const RAMP_PALETTES = ["#eff6ff", "#93c5fd", "#3b82f6", "#1d4ed8", "#1e3a8a"];
 
 const layerLoadSeq = new Map<string, number>();
@@ -53,12 +54,18 @@ interface StudioState {
   executions: ExecutionRow[];
   figures: FigureItem[];
   layers: LayerItem[];
+  activeLayerId: string | null;
   orderPinned: boolean;
   soloLayerId: string | null;
   soloBackupVisible: Record<string, boolean> | null;
   highlightedFeature: HighlightedFeature | null;
   pendingContainer: PendingContainer | null;
   activeTab: WorkspaceTab;
+  rightPaneTab: RightPaneTab;
+  rightPaneOpen: boolean;
+  leftPaneOpen: boolean;
+  pickerOpen: boolean;
+  chatDraft: string;
   mapTool: MapToolMode;
   basemap: BasemapKind;
   fitBoundsSeq: number;
@@ -110,9 +117,17 @@ interface StudioState {
   clearHighlight: () => void;
   setPendingContainer: (pending: PendingContainer | null) => void;
   styleVectorLayerByField: (id: string, field: string | null) => Promise<void>;
+  setLayerColor: (id: string, color: string) => void;
+  setVectorPalette: (id: string, palette: string[]) => void;
   updateRasterStyle: (id: string, band: number, colormap: string) => void;
   toggleLayerSelectedForContext: (path: string) => void;
+  setActiveLayerId: (id: string | null) => void;
   setActiveTab: (tab: WorkspaceTab) => void;
+  setRightPaneTab: (tab: RightPaneTab) => void;
+  setRightPaneOpen: (open: boolean) => void;
+  setLeftPaneOpen: (open: boolean) => void;
+  setPickerOpen: (open: boolean) => void;
+  setChatDraft: (text: string) => void;
   setMapTool: (tool: MapToolMode) => void;
   setBasemap: (bm: BasemapKind) => void;
   setIdentifyPopup: (popup: IdentifyResult | null) => void;
@@ -263,12 +278,18 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   executions: [],
   figures: [],
   layers: [],
+  activeLayerId: null,
   orderPinned: false,
   soloLayerId: null,
   soloBackupVisible: null,
   highlightedFeature: null,
   pendingContainer: null,
   activeTab: "map",
+  rightPaneTab: "chat",
+  rightPaneOpen: true,
+  leftPaneOpen: true,
+  pickerOpen: false,
+  chatDraft: "",
   mapTool: "pan",
   basemap: "offline",
   fitBoundsSeq: 0,
@@ -536,6 +557,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         );
         return {
           layers: s.orderPinned ? mapped : sortLayersByCartography(mapped),
+          activeLayerId: s.activeLayerId ?? id,
         };
       });
 
@@ -786,6 +808,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set((s) => ({ layers: s.layers.map((l) => (l.id === id ? { ...l, styleField: field, breaks } : l)) }));
   },
 
+  setLayerColor: (id, color) =>
+    set((s) => ({ layers: s.layers.map((l) => (l.id === id ? { ...l, color } : l)) })),
+
+  setVectorPalette: (id, palette) =>
+    set((s) => ({ layers: s.layers.map((l) => (l.id === id ? { ...l, palette } : l)) })),
+
   updateRasterStyle: (id, band, colormap) => {
     set((s) => ({
       layers: s.layers.map((l) =>
@@ -815,7 +843,13 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         : [...s.selectedLayerPaths, path],
     })),
 
+  setActiveLayerId: (activeLayerId) => set({ activeLayerId }),
   setActiveTab: (activeTab) => set({ activeTab }),
+  setRightPaneTab: (rightPaneTab) => set({ rightPaneTab, rightPaneOpen: true }),
+  setRightPaneOpen: (rightPaneOpen) => set({ rightPaneOpen }),
+  setLeftPaneOpen: (leftPaneOpen) => set({ leftPaneOpen }),
+  setPickerOpen: (pickerOpen) => set({ pickerOpen }),
+  setChatDraft: (chatDraft) => set({ chatDraft }),
   setMapTool: (mapTool) => set({ mapTool }),
   setBasemap: (basemap) => set({ basemap }),
   setIdentifyPopup: (identifyPopup) => set({ identifyPopup }),

@@ -557,8 +557,18 @@ class SpatialService:
                             lo, hi = dmin, dmax
                         span = (hi - lo) if hi > lo else 1.0
                         norm = np.clip((np.where(valid, arr.data.astype(np.float64), lo) - lo) / span, 0.0, 1.0)
-                        cmap_name = colormap if colormap in matplotlib.colormaps else "viridis"
-                        cmap = matplotlib.colormaps[cmap_name]
+                        if colormap in matplotlib.colormaps:
+                            cmap = matplotlib.colormaps[colormap]
+                        else:
+                            try:
+                                from gis_agent.integrations.plotting.palettes import (
+                                    DIVERGING_PALETTES,
+                                    get_scientific_cmap,
+                                )
+                                kind_p = "diverging" if colormap in DIVERGING_PALETTES else "sequential"
+                                cmap = get_scientific_cmap(kind_p, colormap)
+                            except Exception:
+                                cmap = matplotlib.colormaps["viridis"]
                         rgba = cmap(norm)
                         rgba[:, :, 3] = np.where(valid, 1.0, 0.0)
                         rgba_u8 = np.clip(rgba * 255.0, 0, 255).astype(np.uint8)
