@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "opengis": {
+      "command": "python",
+      "args": [
+        "-m",
+        "gis_agent.adapters.harness_mcp",
+        "--project",
+        "${CLAUDE_PROJECT_DIR}"
+      ]
+    }
+  }
+}

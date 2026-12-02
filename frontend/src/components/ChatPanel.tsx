@@ -49,15 +49,6 @@ export function ChatPanel({ onOpenResult }: { onOpenResult: (figurePath?: string
   const [planOpen, setPlanOpen] = useState(true);
   const [customReply, setCustomReply] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
-  const completedSteps = plan.steps.filter((s) => s.status === "completed").length;
-
-  useEffect(() => {
-    if (!busy && plan.steps.length > 0 && completedSteps === plan.steps.length) {
-      setPlanOpen(false);
-    } else if (busy) {
-      setPlanOpen(true);
-    }
-  }, [busy, plan.steps.length, completedSteps]);
 
   useEffect(() => {
     if (chatDraft) {
@@ -83,6 +74,8 @@ export function ChatPanel({ onOpenResult }: { onOpenResult: (figurePath?: string
       await sendMessage(text);
     }
   };
+
+  const completedSteps = plan.steps.filter((s) => s.status === "completed").length;
 
   const checkpointTitle: Record<string, string> = {
     plan_approval: "执行方案审批",
@@ -233,12 +226,12 @@ export function ChatPanel({ onOpenResult }: { onOpenResult: (figurePath?: string
               <span>Agent 正在思考并执行空间步骤…</span>
             </div>
             {toolFeed.length > 0 && <details><summary className="cursor-pointer">工具调用（{toolFeed.length}）</summary>
-            {toolFeed.map((t) => (
-              <div key={t.id} className="flex items-center justify-between text-[11px] text-slate-600 font-mono pl-5">
-                <span>{t.tool}</span>
-                <span>{t.status === "running" ? "执行中" : `${((t.elapsedMs || 0) / 1000).toFixed(1)}s`}</span>
-              </div>
-            ))}</details>}
+              {toolFeed.map((t) => (
+                <div key={t.id} className="flex items-center justify-between text-[11px] text-slate-600 font-mono pl-5">
+                  <span>{t.tool}</span>
+                  <span>{t.status === "running" ? "执行中" : `${((t.elapsedMs || 0) / 1000).toFixed(1)}s`}</span>
+                </div>
+              ))}</details>}
           </div>
         )}
 
@@ -259,11 +252,10 @@ export function ChatPanel({ onOpenResult }: { onOpenResult: (figurePath?: string
                   <button
                     key={opt.id}
                     onClick={() => void replyCheckpoint(customReply.trim(), opt.id)}
-                    className={`w-full text-left px-3 py-2 rounded-lg border text-xs transition cursor-pointer ${
-                      opt.recommended
-                        ? "bg-white border-sky-500 hover:bg-sky-50 text-slate-900 font-medium"
-                        : "bg-white/80 border-slate-200 hover:bg-white text-slate-700"
-                    }`}
+                    className={`w-full text-left px-3 py-2 rounded-lg border text-xs transition cursor-pointer ${opt.recommended
+                      ? "bg-white border-sky-500 hover:bg-sky-50 text-slate-900 font-medium"
+                      : "bg-white/80 border-slate-200 hover:bg-white text-slate-700"
+                      }`}
                   >
                     <div className="flex items-center justify-between">
                       <span>{opt.label}</span>
@@ -303,53 +295,53 @@ export function ChatPanel({ onOpenResult }: { onOpenResult: (figurePath?: string
         selectedFids.length > 0 ||
         clickedPointWgs84 ||
         figureAnnotations.length > 0) && (
-        <div className="px-3 py-1.5 bg-slate-50 border-t border-slate-200 flex flex-wrap gap-1.5 shrink-0">
-          {selectedLayerPaths.map((p) => (
-            <span key={p} className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-sky-100 text-sky-800">
-              <Layers className="w-3 h-3" />
-              {p.split(/[\\/]/).pop()}
-              <button onClick={() => toggleLayerSelectedForContext(p)} className="hover:text-rose-600 cursor-pointer">
-                <X className="w-3 h-3" />
-              </button>
-            </span>
-          ))}
-          {drawnBboxWgs84 && (
-            <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800">
-              <Compass className="w-3 h-3" />
-              AOI 范围
-              <button onClick={() => setDrawnAoi(null, null)} className="hover:text-rose-600 cursor-pointer">
-                <X className="w-3 h-3" />
-              </button>
-            </span>
-          )}
-          {selectedFids.length > 0 && (
-            <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
-              FID x{selectedFids.length}
-              <button onClick={() => setSelectedFids([])} className="hover:text-rose-600 cursor-pointer">
-                <X className="w-3 h-3" />
-              </button>
-            </span>
-          )}
-          {clickedPointWgs84 && (
-            <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-teal-100 text-teal-800">
-              <Crosshair className="w-3 h-3" />
-              {clickedPointWgs84[0].toFixed(3)}, {clickedPointWgs84[1].toFixed(3)}
-              <button onClick={() => setClickedPoint(null)} className="hover:text-rose-600 cursor-pointer">
-                <X className="w-3 h-3" />
-              </button>
-            </span>
-          )}
-          {figureAnnotations.map((ann) => (
-            <span key={ann.id} className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 max-w-[200px]">
-              <ImageIcon className="w-3 h-3 shrink-0" />
-              <span className="truncate">图注：{ann.note}</span>
-              <button onClick={() => removeFigureAnnotation(ann.id)} className="hover:text-rose-950 shrink-0 cursor-pointer">
-                <X className="w-3 h-3" />
-              </button>
-            </span>
-          ))}
-        </div>
-      )}
+          <div className="px-3 py-1.5 bg-slate-50 border-t border-slate-200 flex flex-wrap gap-1.5 shrink-0">
+            {selectedLayerPaths.map((p) => (
+              <span key={p} className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-sky-100 text-sky-800">
+                <Layers className="w-3 h-3" />
+                {p.split(/[\\/]/).pop()}
+                <button onClick={() => toggleLayerSelectedForContext(p)} className="hover:text-rose-600 cursor-pointer">
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            ))}
+            {drawnBboxWgs84 && (
+              <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800">
+                <Compass className="w-3 h-3" />
+                AOI 范围
+                <button onClick={() => setDrawnAoi(null, null)} className="hover:text-rose-600 cursor-pointer">
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            )}
+            {selectedFids.length > 0 && (
+              <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                FID x{selectedFids.length}
+                <button onClick={() => setSelectedFids([])} className="hover:text-rose-600 cursor-pointer">
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            )}
+            {clickedPointWgs84 && (
+              <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-teal-100 text-teal-800">
+                <Crosshair className="w-3 h-3" />
+                {clickedPointWgs84[0].toFixed(3)}, {clickedPointWgs84[1].toFixed(3)}
+                <button onClick={() => setClickedPoint(null)} className="hover:text-rose-600 cursor-pointer">
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            )}
+            {figureAnnotations.map((ann) => (
+              <span key={ann.id} className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 max-w-[200px]">
+                <ImageIcon className="w-3 h-3 shrink-0" />
+                <span className="truncate">图注：{ann.note}</span>
+                <button onClick={() => removeFigureAnnotation(ann.id)} className="hover:text-rose-950 shrink-0 cursor-pointer">
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
 
       {messages.length === 0 && !busy && !waiting && (
         <div className="px-4 py-5 text-center space-y-2 text-[#849299] text-xs">

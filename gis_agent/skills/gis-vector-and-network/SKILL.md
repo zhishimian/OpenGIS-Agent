@@ -8,6 +8,13 @@ compatibility: Requires GeoPython (geopandas, shapely, pyogrio, pandas, numpy, s
 
 Separate storage/analysis/delivery CRSs cleanly, keep spatial join multiplicities explicit, and preserve multi-edge physical topology in road networks.
 
+## Engine Routing (Heavy Network & Topology Operators)
+
+- **3-Tier Native-First Routing**: Check `runtime_capabilities` / `probe_gis_environment` first:
+  1. **ArcGIS Pro (`arcpy` available)**: Route Network Analyst workflows (`MakeServiceAreaAnalysisLayer`, `MakeODCostMatrixAnalysisLayer`, `MakeClosestFacilityAnalysisLayer`, `MakeLocationAllocationAnalysisLayer`, `FeatureToLine`, `ValidateTopology`) to `search_arcpy_tools` + `run_arcpy_tool` when required extensions (`Network`) are available.
+  2. **QGIS/GRASS (`has_qgis`)**: Route standalone vector/network algorithms (`qgis:*`, `native:*`, `grass:*`) to `search_qgis_tools` + `run_qgis_algorithm`.
+  3. **GeoPython Fallback**: Use custom scripts below when native tools/licenses are absent or custom MILP objectives/audits are required. Never delegate publication cartography to desktop layouts (`gis-cartography` only).
+
 ## Vector Execution Workflow
 
 1. **CRS separation**: `set_crs` edits labels; `to_crs` transforms coordinates. Measure distances, buffers, and areas in an appropriate local metric CRS (UTM/equal-area, avoiding Web Mercator area distortion), and reproject back only for explicit delivery requirements.

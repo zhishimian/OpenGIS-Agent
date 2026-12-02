@@ -1,0 +1,10 @@
+{
+  "name": "opengis-agent",
+  "version": "9.2.2",
+  "description": "Publication-grade thematic cartography, ArcGIS Pro / QGIS native tool orchestration, spatial analysis guardrails, and GIS verification skills.",
+  "author": {
+    "name": "OpenGIS-Agent"
+  },
+  "skills": "./skills",
+  "mcpServers": "./.mcp.json"
+}

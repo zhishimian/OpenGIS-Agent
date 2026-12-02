@@ -1,0 +1,7 @@
+# OpenGIS-Agent MCP snippet for Codex CLI (~/.codex/config.toml)
+# Generated paths are customized automatically by:
+#   python -m gis_agent.adapters.plugin_installer --host codex
+
+[mcp_servers.opengis]
+command = "python"
+args = ["-m", "gis_agent.adapters.harness_mcp", "--project", "."]

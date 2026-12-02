@@ -82,6 +82,53 @@ class QGISConfig:
 
 
 @dataclass(frozen=True)
+class ArcGISProConfig:
+    propy_launcher: Path
+    version: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.propy_launcher.is_file():
+            raise FileNotFoundError(f"ArcGIS Pro 启动器不存在：{self.propy_launcher}")
+
+
+def detect_arcgis_pro(project: Path | None = None) -> ArcGISProConfig | None:
+    """探测本机 ArcGIS Pro propy.bat；可通过 GIS_AGENT_ARCGIS_PRO_DISABLE=1 关闭。"""
+    if configured_bool("GIS_AGENT_ARCGIS_PRO_DISABLE", False):
+        return None
+    base = project or Path.cwd()
+    if raw_propy := os.environ.get("GIS_AGENT_ARCGIS_PROPY", "").strip():
+        p = Path(raw_propy).expanduser()
+        cand = (p if p.is_absolute() else base / p).resolve()
+        return ArcGISProConfig(cand, os.environ.get("GIS_AGENT_ARCGIS_PRO_VERSION") or None) if cand.is_file() else None
+    if raw_dir := os.environ.get("GIS_AGENT_ARCGIS_PRO_DIR", "").strip():
+        d = Path(raw_dir).expanduser()
+        dir_path = (d if d.is_absolute() else base / d).resolve()
+        cand = dir_path / "bin" / "Python" / "Scripts" / "propy.bat"
+        return ArcGISProConfig(cand, os.environ.get("GIS_AGENT_ARCGIS_PRO_VERSION") or None) if cand.is_file() else None
+    if os.name == "nt":
+        try:
+            import winreg
+
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\ESRI\ArcGISPro") as key:
+                install_dir, _ = winreg.QueryValueEx(key, "InstallDir")
+                ver, _ = winreg.QueryValueEx(key, "Version")
+                cand = Path(str(install_dir)) / "bin" / "Python" / "Scripts" / "propy.bat"
+                if cand.is_file():
+                    return ArcGISProConfig(cand, str(ver) if ver else None)
+        except OSError:
+            pass
+        for drive in ("C:", "D:", "E:"):
+            for rel in (
+                "Program Files/ArcGIS/Pro/bin/Python/Scripts/propy.bat",
+                "ArcGIS/Pro/bin/Python/Scripts/propy.bat",
+            ):
+                cand = Path(f"{drive}/{rel}")
+                if cand.is_file():
+                    return ArcGISProConfig(cand, None)
+    return None
+
+
+@dataclass(frozen=True)
 class AppConfig:
     project: Path
     session_root: Path
@@ -95,6 +142,7 @@ class AppConfig:
     trust_env: bool = False
     python_executable: Path | None = None
     fonts: tuple[Path, ...] = ()
+    arcgis_pro: ArcGISProConfig | None = None
 
     @property
     def python_launcher(self) -> Path:
@@ -168,4 +216,5 @@ class AppConfig:
             trust_env=configured_bool("GIS_AGENT_TRUST_ENV", False),
             python_executable=explicit_python,
             fonts=fonts,
+            arcgis_pro=detect_arcgis_pro(project),
         )

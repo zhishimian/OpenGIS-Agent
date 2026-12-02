@@ -58,7 +58,6 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
     layers,
     activeLayerId,
     files,
-    attachedFiles,
     basemap,
     mapTool,
     fitBoundsSeq,
@@ -350,17 +349,17 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
       state.drawnGeometryGeojson ||
       (state.drawnBboxWgs84
         ? {
-            type: "Polygon",
-            coordinates: [
-              [
-                [state.drawnBboxWgs84[0], state.drawnBboxWgs84[1]],
-                [state.drawnBboxWgs84[2], state.drawnBboxWgs84[1]],
-                [state.drawnBboxWgs84[2], state.drawnBboxWgs84[3]],
-                [state.drawnBboxWgs84[0], state.drawnBboxWgs84[3]],
-                [state.drawnBboxWgs84[0], state.drawnBboxWgs84[1]],
-              ],
+          type: "Polygon",
+          coordinates: [
+            [
+              [state.drawnBboxWgs84[0], state.drawnBboxWgs84[1]],
+              [state.drawnBboxWgs84[2], state.drawnBboxWgs84[1]],
+              [state.drawnBboxWgs84[2], state.drawnBboxWgs84[3]],
+              [state.drawnBboxWgs84[0], state.drawnBboxWgs84[3]],
+              [state.drawnBboxWgs84[0], state.drawnBboxWgs84[1]],
             ],
-          }
+          ],
+        }
         : null);
     const aoiData: GeoJsonFeatureCollection = aoiGeom
       ? { type: "FeatureCollection", features: [{ type: "Feature", properties: {}, geometry: aoiGeom as any }] }
@@ -617,12 +616,8 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
     syncMapLayers();
   };
 
-  const spatialFiles = Array.from(
-    new Map(
-      [...attachedFiles, ...files]
-        .filter((f) => f.is_spatial || f.kind === "vector" || f.kind === "raster" || (!f.is_dir && f.name.toLowerCase().endsWith(".csv")))
-        .map((f) => [f.path, f])
-    ).values()
+  const spatialFiles = files.filter(
+    (f) => f.is_spatial || (!f.is_dir && f.name.toLowerCase().endsWith(".csv"))
   );
 
   const openData = async () => {

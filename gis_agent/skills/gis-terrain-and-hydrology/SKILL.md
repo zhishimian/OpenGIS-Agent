@@ -8,6 +8,10 @@ compatibility: Requires GeoPython (numpy, rasterio); scipy or QGIS grass/saga al
 
 Separate engineering terrain from sink-filled hydrological DEMs, match D8 directional codes to the originating tool, and enforce upstream/flood connectivity semantics cleanly.
 
+## Engine Routing (DEM Interpolation & Watersheds)
+
+- **3-Tier Native-First Routing**: Prefer `search_arcpy_tools` + `run_arcpy_tool` (`arcpy.sa.TopoToRaster`, `Fill`, `FlowDirection`, `FlowAccumulation`, `SnapPourPoint`, `Watershed`, `arcpy.ddd.CutFill`/`SurfaceVolume`) when ArcGIS Pro + `Spatial`/`3D` license is available; otherwise prefer QGIS/GRASS (`grass:r.watershed`, `native:fillsinkswangliu`) via `run_qgis_algorithm`; otherwise fall back to GeoPython (`scipy`/NumPy). Always preserve raw vs. filled surface isolation below regardless of engine.
+
 ## Workflow & Guardrails
 
 1. **Raw vs filled surface isolation**: Never mix bare-earth DEM elevation, DSM canopy/roof elevation, and relative object height (`DSM - DEM`). Restrict sink-filled DEMs (`dem_filled`) strictly to D8 flow direction, accumulation, stream routing, and flood connectivity masks; **ALL** engineering elevations (structure/crest heights, valley profiles, hillslope gradients, and earthwork cut/fill volumes) MUST read the raw unfilled DEM.

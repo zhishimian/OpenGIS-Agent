@@ -1,0 +1,9 @@
+[general]
+name=OpenGIS Agent
+qgisMinimumVersion=3.28
+description=AI spatial analysis and publication-grade cartography assistant powered by OpenGIS Ring 2 Server.
+version=9.2.2
+author=OpenGIS-Agent
+email=dev@opengis-agent.local
+homepage=https://github.com/zhishimian/OpenGIS-Agent
+category=Analysis
