@@ -18,8 +18,8 @@
 
 | 交付形态 | 适用场景 | 获取与接入位置 |
 | :--- | :--- | :--- |
-| **独立桌面客户端（Windows）** | 零环境配置，图形化地图工作台直接交互 | [GitHub Releases](https://github.com/zhishimian/gis-agent/releases)（`setup.exe` / `portable.zip`） |
-| **QGIS 桌面插件** | 在 QGIS 界面内联动图层树、画布范围与 Agent | [GitHub Releases](https://github.com/zhishimian/gis-agent/releases)（`opengis_agent_qgis_plugin_*.zip`） |
+| **独立桌面客户端（Windows）** | 零环境配置，图形化地图工作台直接交互 | [GitHub Releases](https://github.com/zhishimian/OpenGIS-Agent/releases)（`setup.exe` / `portable.zip`） |
+| **QGIS 桌面插件** | 在 QGIS 界面内联动图层树、画布范围与 Agent | [GitHub Releases](https://github.com/zhishimian/OpenGIS-Agent/releases)（`opengis_agent_qgis_plugin_*.zip`） |
 | **AI 编程宿主插件** | 挂载至 Claude Code、Codex CLI、DeepSeek Harness (`dsh`) | `plugins/claude-code` / `plugins/codex` / `plugins/dsh` |
 | **命令行终端与本地网页工作台** | 跨平台运行（Windows / macOS / Linux）及二次开发 | `opengis` / `opengis studio` |
 | **标准 STDIO MCP Server** | 接入 Cursor、Windsurf、Cline 等标准 MCP 客户端 | `python -m gis_agent.adapters.harness_mcp` |
@@ -31,14 +31,14 @@
 > 兼容 DeepSeek、OpenAI 及各类 OpenAI-Compatible 模型接口。
 
 ### 1. 独立桌面端与 QGIS 插件
-- **桌面端（Windows）**：从 [GitHub Releases](https://github.com/zhishimian/gis-agent/releases) 下载 `OpenGIS-Studio-*-x64-setup.exe` 或便携压缩包，启动后在系统设置填入 API Key 即可加载 `.shp / .gpkg / .geojson / .tif` 使用。
-- **QGIS 插件**：从 [GitHub Releases](https://github.com/zhishimian/gis-agent/releases) 下载 `opengis_agent_qgis_plugin_*.zip`，在 QGIS **插件 → 管理并安装插件 → 从 ZIP 安装** 导入并启用即可。
+- **桌面端（Windows）**：从 [GitHub Releases](https://github.com/zhishimian/OpenGIS-Agent/releases) 下载 `OpenGIS-Studio-*-x64-setup.exe` 或便携压缩包，启动后在系统设置填入 API Key 即可加载 `.shp / .gpkg / .geojson / .tif` 使用。
+- **QGIS 插件**：从 [GitHub Releases](https://github.com/zhishimian/OpenGIS-Agent/releases) 下载 `opengis_agent_qgis_plugin_*.zip`，在 QGIS **插件 → 管理并安装插件 → 从 ZIP 安装** 导入并启用即可。
 
 ### 2. 源码运行（CLI / Web 工作台，Windows / macOS / Linux）
 需要 Python `3.11+` 与 [uv](https://docs.astral.sh/uv/)：
 
 ```bash
-git clone https://github.com/zhishimian/gis-agent.git && cd gis-agent
+git clone https://github.com/zhishimian/OpenGIS-Agent.git && cd OpenGIS-Agent
 uv sync --extra cli --extra geo --extra studio
 
 uv run --no-sync opengis         # 启动命令行交互
