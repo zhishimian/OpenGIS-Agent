@@ -185,6 +185,13 @@ def test_v922_multi_host_plugin_installer_dry_run(tmp_path: Path) -> None:
     assert (ROOT / "plugins/codex/mcp.config.toml").is_file()
     assert (ROOT / "plugins/dsh/cordis.patch.yml").is_file()
 
+    skills_only_claude = install_for_host("claude", repo_root=ROOT, target_dir=tmp_path / ".claude", dry_run=True, skills_only=True)
+    skills_only_codex = install_for_host("codex", repo_root=ROOT, target_dir=tmp_path / ".codex", dry_run=True, skills_only=True)
+    skills_only_dsh = install_for_host("dsh", repo_root=ROOT, target_dir=tmp_path / ".dsh", dry_run=True, skills_only=True)
+    assert skills_only_claude["skills_only"] and len(skills_only_claude["actions"]) == 9
+    assert skills_only_codex["skills_only"] and not any("WRITE" in a for a in skills_only_codex["actions"])
+    assert skills_only_dsh["skills_only"] and not any("WRITE" in a for a in skills_only_dsh["actions"])
+
 
 def test_v922_qgis_plugin_bridge_headless() -> None:
     bridge_path = ROOT / "plugins/qgis_plugin/opengis_agent/bridge_client.py"

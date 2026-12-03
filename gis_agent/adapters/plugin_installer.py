@@ -39,6 +39,14 @@ def _link_or_copy_dir(src: Path, dst: Path, *, dry_run: bool) -> str:
     return f"COPIED {src} -> {dst}"
 
 
+def _sync_skill_dirs(skills_src: Path, skills_dst: Path, *, dry_run: bool) -> list[str]:
+    return [
+        _link_or_copy_dir(sub, skills_dst / sub.name, dry_run=dry_run)
+        for sub in sorted(skills_src.iterdir())
+        if sub.is_dir() and (sub / "SKILL.md").is_file()
+    ]
+
+
 def install_for_host(
     host: str,
     *,
@@ -46,12 +54,22 @@ def install_for_host(
     target_dir: Path | None = None,
     python_exe: Path | None = None,
     dry_run: bool = False,
+    skills_only: bool = False,
 ) -> dict[str, Any]:
     root = (repo_root or _repo_root()).resolve()
     py = str((python_exe or Path(sys.executable).absolute()))
     skills_src = root / "gis_agent" / "skills"
     home = Path.home()
     actions: list[str] = []
+
+    if skills_only:
+        default_roots = {"claude": home / ".claude", "codex": home / ".codex", "dsh": home / ".dsh"}
+        if host not in default_roots:
+            raise ValueError(f"不支持的宿主：{host}（可选：claude / codex / dsh）")
+        base = (target_dir or default_roots[host]).resolve()
+        skills_dst = base / "skills"
+        actions.extend(_sync_skill_dirs(skills_src, skills_dst, dry_run=dry_run))
+        return {"ok": True, "host": host, "skills_only": True, "skills_dir": str(skills_dst), "actions": actions, "dry_run": dry_run}
 
     if host == "claude":
         base = (target_dir or (home / ".claude")).resolve()
@@ -87,9 +105,7 @@ def install_for_host(
     if host == "codex":
         base = (target_dir or (home / ".codex")).resolve()
         skills_dst = base / "skills"
-        for sub in sorted(skills_src.iterdir()):
-            if sub.is_dir() and (sub / "SKILL.md").is_file():
-                actions.append(_link_or_copy_dir(sub, skills_dst / sub.name, dry_run=dry_run))
+        actions.extend(_sync_skill_dirs(skills_src, skills_dst, dry_run=dry_run))
         snippet = (
             "[mcp_servers.opengis]\n"
             f'command = {json.dumps(py)}\n'
@@ -105,9 +121,7 @@ def install_for_host(
     if host == "dsh":
         base = (target_dir or (home / ".dsh")).resolve()
         skills_dst = base / "skills"
-        for sub in sorted(skills_src.iterdir()):
-            if sub.is_dir() and (sub / "SKILL.md").is_file():
-                actions.append(_link_or_copy_dir(sub, skills_dst / sub.name, dry_run=dry_run))
+        actions.extend(_sync_skill_dirs(skills_src, skills_dst, dry_run=dry_run))
         patch_text = "\n".join([
             "- insert:",
             "  - id: opengis-mcp",
@@ -142,10 +156,16 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--host", required=True, choices=["claude", "codex", "dsh", "all"])
     parser.add_argument("--target-dir", type=Path, default=None)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--skills-only", action="store_true", help="Only install standalone SKILL.md folders without MCP config.")
     args = parser.parse_args(argv)
     hosts = ["claude", "codex", "dsh"] if args.host == "all" else [args.host]
     results = [
-        install_for_host(h, target_dir=(args.target_dir if len(hosts) == 1 else None), dry_run=args.dry_run)
+        install_for_host(
+            h,
+            target_dir=(args.target_dir if len(hosts) == 1 else None),
+            dry_run=args.dry_run,
+            skills_only=args.skills_only,
+        )
         for h in hosts
     ]
     print(json.dumps(results, ensure_ascii=False, indent=2))
