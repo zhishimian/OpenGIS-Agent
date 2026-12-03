@@ -113,6 +113,7 @@ def test_skill_discovery_only_discloses_metadata() -> None:
         "gis-raster-and-imagery",
         "gis-terrain-and-hydrology",
         "gis-spatial-statistics",
+        "gis-environment-setup",
     }
     assert all(item["description"] in prompt and Path(item["path"]).is_file() for item in skills)
     assert "scripts/vector_map.py" not in prompt
@@ -246,6 +247,7 @@ def test_skill_format_links_language_and_disclosure() -> None:
         "gis-raster-and-imagery",
         "gis-terrain-and-hydrology",
         "gis-spatial-statistics",
+        "gis-environment-setup",
     }
     for item in skills:
         folder = SKILLS / item["name"]
