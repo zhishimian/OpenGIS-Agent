@@ -8,6 +8,13 @@ compatibility: Requires GeoPython (geopandas, shapely, pyogrio, pandas, numpy, s
 
 Separate storage/analysis/delivery CRSs cleanly, keep spatial join multiplicities explicit, and preserve multi-edge physical topology in road networks.
 
+## Engine Routing (Heavy Network & Topology Operators)
+
+- **3-Tier Native-First Routing**: Check `runtime_capabilities` / `probe_gis_environment` first:
+  1. **ArcGIS Pro (`arcpy` available)**: For single-step tools use `search_arcpy_tools` + `run_arcpy_tool`. For stateful multi-step Network Analyst pipelines (`CreateFileGDB` -> `CreateFeatureDataset` -> `BuildNetwork` -> `MakeServiceAreaAnalysisLayer` / `MakeODCostMatrixAnalysisLayer` -> `AddLocations` -> `Solve` -> `CopyFeatures`), write a self-contained script via `run_arcpy_script(..., extensions=["Network"])`; if custom cost attributes (e.g., `Minutes`) must be added to a newly created Network Dataset, load [arcgis-network-analyst](references/arcgis-network-analyst.md).
+  2. **QGIS/GRASS (`has_qgis`)**: Route standalone vector/network algorithms (`qgis:*`, `native:*`, `grass:*`) to `search_qgis_tools` + `run_qgis_algorithm`.
+  3. **GeoPython Fallback**: Use custom scripts below when native tools/licenses are absent or custom MILP objectives/audits are required. Never delegate publication cartography to desktop layouts (`gis-cartography` only).
+
 ## Vector Execution Workflow
 
 1. **CRS separation**: `set_crs` edits labels; `to_crs` transforms coordinates. Measure distances, buffers, and areas in an appropriate local metric CRS (UTM/equal-area, avoiding Web Mercator area distortion), and reproject back only for explicit delivery requirements.
@@ -23,6 +30,6 @@ Separate storage/analysis/delivery CRSs cleanly, keep spatial join multiplicitie
 ## References & Runnable Assets
 
 - Vector CRS, joins, and halo chunking: [vector patterns](references/vector-patterns.md), [reproject_clip.py](scripts/reproject_clip.py), [spatial_join.py](scripts/spatial_join.py).
-- Network routing guides & N1-N6 checks: [networks](references/networks.md), [topology](references/network-topology.md), [access](references/network-access.md), [applications](references/network-applications.md).
+- Network routing guides & N1-N6 checks: [networks](references/networks.md), [topology](references/network-topology.md), [access](references/network-access.md), [applications](references/network-applications.md), [arcgis-network-analyst](references/arcgis-network-analyst.md).
 - Network scripts: [parallel_edges.py](scripts/parallel_edges.py), [network_cases.py](scripts/network_cases.py), [network_access.py](scripts/network_access.py), [service_area_polygon.py](scripts/service_area_polygon.py), [network_location.py](scripts/network_location.py), [network_advanced.py](scripts/network_advanced.py).
 - Rounding & precision rules: [numerical precision](../gis-verification/references/checks.md#numerical-precision).

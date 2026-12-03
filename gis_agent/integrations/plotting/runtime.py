@@ -504,8 +504,172 @@ def _compute_cartography_hygiene_diagnostics(
     except Exception:
         pass
 
+    # 6. 中国全图标准底图合规检测（覆盖中国全境的主图缺少 south_china_sea_inset 时告警，排除全球/超大洲底图）
+    china_missing_inset_axes: list[str] = []
+    if map_panels:
+        has_scs_inset = any(
+            ax.get_visible() and ax.get_gid() == "south_china_sea_inset"
+            for ax in figure.axes
+        )
+        if not has_scs_inset:
+            try:
+                from pyproj import CRS, Transformer
+
+                for panel in map_panels:
+                    ax = panel.axes
+                    if not ax.get_visible():
+                        continue
+                    x0, x1 = sorted(map(float, ax.get_xlim()))
+                    y0, y1 = sorted(map(float, ax.get_ylim()))
+                    xs = [x0, 0.5 * (x0 + x1), x1, x0, x1, x0, 0.5 * (x0 + x1), x1]
+                    ys = [y0, y0, y0, 0.5 * (y0 + y1), 0.5 * (y0 + y1), y1, y1, y1]
+                    src_crs = CRS.from_user_input(panel.crs)
+                    if src_crs.to_epsg() in (4326, 4490):
+                        lons, lats = xs, ys
+                    else:
+                        tf = Transformer.from_crs(src_crs, "EPSG:4326", always_xy=True)
+                        lons, lats = tf.transform(xs, ys)
+                    finite_lons = [v for v in lons if math.isfinite(v)]
+                    finite_lats = [v for v in lats if math.isfinite(v)]
+                    if finite_lons and finite_lats:
+                        lon_min, lon_max = min(finite_lons), max(finite_lons)
+                        lat_min, lat_max = min(finite_lats), max(finite_lats)
+                        if (
+                            lon_min <= 78.0 and lon_max >= 130.0
+                            and lat_min <= 22.0 and lat_max >= 48.0
+                            and (lon_max - lon_min) <= 95.0 and (lat_max - lat_min) <= 65.0
+                        ):
+                            china_missing_inset_axes.append(panel.name)
+            except Exception:
+                pass
+
+    # 7. 装饰物压盖底图 / 互相撞车检测（scalebar / north_arrow / approval_note）
+    chrome_overlaps: list[str] = []
+    if map_panels:
+        try:
+            from matplotlib.transforms import Bbox
+            from gis_agent.integrations.plotting.primitives import compute_ax_ink_mask
+
+            ignore_chrome = {"scalebar", "north_arrow", "approval_note", "graticule_labels", "graticule_ticks"}
+            for panel in map_panels:
+                ax = panel.axes
+                if not ax.get_visible():
+                    continue
+                base_mask = compute_ax_ink_mask(ax, ignore_gids=ignore_chrome)
+                mh, mw = base_mask.shape
+                if mh <= 1 or mw <= 1:
+                    continue
+                renderer = figure.canvas.get_renderer()
+                H_fig = int(np.asarray(figure.canvas.buffer_rgba()).shape[0])
+                ax_bb = ax.get_window_extent(renderer)
+                ax_c0 = int(round(ax_bb.x0)) + 3
+                ax_r0 = H_fig - int(round(ax_bb.y1)) + 3
+
+                def _union_gid_bbox(gid_name: str):
+                    bbs = []
+                    for obj in ax.get_children():
+                        if getattr(obj, "get_gid", lambda: None)() == gid_name and obj.get_visible():
+                            try:
+                                obb = obj.get_window_extent(renderer)
+                                if obb is not None and obb.width > 0 and obb.height > 0:
+                                    bbs.append(obb)
+                            except Exception:
+                                pass
+                    return Bbox.union(bbs) if bbs else None
+
+                def _mask_overlap(bb_obj) -> float:
+                    ic0 = int(np.clip(math.floor(bb_obj.x0) - ax_c0, 0, mw))
+                    ic1 = int(np.clip(math.ceil(bb_obj.x1) - ax_c0, 0, mw))
+                    ir0 = int(np.clip((H_fig - math.ceil(bb_obj.y1)) - ax_r0, 0, mh))
+                    ir1 = int(np.clip((H_fig - math.floor(bb_obj.y0)) - ax_r0, 0, mh))
+                    if ir1 <= ir0 or ic1 <= ic0:
+                        return 0.0
+                    return float(np.mean(base_mask[ir0:ir1, ic0:ic1]))
+
+                sb_bb = _union_gid_bbox("scalebar")
+                na_bb = _union_gid_bbox("north_arrow")
+                note_bb = _union_gid_bbox("approval_note")
+                if sb_bb is not None:
+                    sb_ratio = _mask_overlap(sb_bb)
+                    if sb_ratio > 0.06:
+                        chrome_overlaps.append(f"{panel.name}: scalebar overlaps map content ({sb_ratio:.0%})")
+                if na_bb is not None:
+                    na_ratio = _mask_overlap(na_bb)
+                    if na_ratio > 0.12:
+                        chrome_overlaps.append(f"{panel.name}: north_arrow overlaps map content ({na_ratio:.0%})")
+                if sb_bb is not None:
+                    for other_name, other_bb in (("north_arrow", na_bb), ("approval_note", note_bb)):
+                        if other_bb is None or not sb_bb.overlaps(other_bb):
+                            continue
+                        inter = Bbox.intersection(sb_bb, other_bb)
+                        if inter is None:
+                            continue
+                        min_area = max(min(sb_bb.width * sb_bb.height, other_bb.width * other_bb.height), 1.0)
+                        if (inter.width * inter.height) / min_area > 0.05:
+                            chrome_overlaps.append(f"{panel.name}: scalebar overlaps {other_name}")
+        except Exception:
+            pass
+
+    # 8. 跨区块紧贴/拥挤检测（基于 tightbbox 实测 pt 间隙，覆盖刻度文字、色带标题与 suptitle）
+    crowded_components: list[str] = []
+    try:
+        renderer = figure.canvas.get_renderer()
+        dpi = max(float(figure.dpi or 100.0), 1.0)
+        vis_axes = [ax for ax in figure.axes if ax.get_visible()]
+        win_bbs = {}
+        for ax in vis_axes:
+            try:
+                win_bbs[id(ax)] = ax.get_window_extent(renderer)
+            except Exception:
+                pass
+        comp_boxes: list[tuple[str, Any]] = []
+        for idx, ax in enumerate(vis_axes):
+            wb = win_bbs.get(id(ax))
+            if wb is None:
+                continue
+            # 跳过完全嵌套在另一 axes 内部的子框（如 south_china_sea_inset / locator_inset）
+            is_nested = any(
+                other is not ax and id(other) in win_bbs
+                and win_bbs[id(other)].contains(wb.x0 + 1.0, wb.y0 + 1.0)
+                and win_bbs[id(other)].contains(wb.x1 - 1.0, wb.y1 - 1.0)
+                for other in vis_axes
+            )
+            if is_nested:
+                continue
+            try:
+                tb = ax.get_tightbbox(renderer)
+            except Exception:
+                tb = wb
+            if tb is not None and tb.width > 0 and tb.height > 0:
+                comp_boxes.append((str(ax.get_gid() or f"axes_{idx}"), tb))
+        inv_fig = figure.transFigure.inverted()
+        for t_idx, txt in enumerate(figure.texts):
+            if not txt.get_visible() or not txt.get_text().strip():
+                continue
+            try:
+                _, fy = inv_fig.transform(txt.get_transform().transform(txt.get_position()))
+                if fy >= 0.80:
+                    tbb = txt.get_window_extent(renderer)
+                    if tbb is not None and tbb.width > 0 and tbb.height > 0:
+                        comp_boxes.append((f"fig_text_{t_idx}", tbb))
+            except Exception:
+                pass
+        for i in range(len(comp_boxes)):
+            na, ba = comp_boxes[i]
+            for j in range(i + 1, len(comp_boxes)):
+                nb, bb = comp_boxes[j]
+                dx = max(0.0, float(bb.x0) - float(ba.x1), float(ba.x0) - float(bb.x1))
+                dy = max(0.0, float(bb.y0) - float(ba.y1), float(ba.y0) - float(bb.y1))
+                gap_pt = math.hypot(dx, dy) * 72.0 / dpi
+                if gap_pt < 6.0:
+                    crowded_components.append(f"{na} <-> {nb} ({gap_pt:.1f}pt)")
+    except Exception:
+        pass
+
     clipped_texts = list(dict.fromkeys(clipped_texts))[:10]
     frame_overflow_texts = list(dict.fromkeys(frame_overflow_texts))[:10]
+    chrome_overlaps = list(dict.fromkeys(chrome_overlaps))[:5]
+    crowded_components = list(dict.fromkeys(crowded_components))[:5]
     return {
         "subtitle_detected_warning": bool(subtitle_candidates),
         "subtitle_candidates": subtitle_candidates[:5],
@@ -515,11 +679,74 @@ def _compute_cartography_hygiene_diagnostics(
         "duplicate_tick_axes": duplicate_tick_axes[:5],
         "bare_axis_label_warning": bool(bare_axis_label_axes),
         "bare_axis_label_axes": bare_axis_label_axes[:5],
+        "china_standard_map_warning": bool(china_missing_inset_axes),
+        "china_standard_map_axes": china_missing_inset_axes[:5],
+        "chrome_overlap_warning": bool(chrome_overlaps),
+        "chrome_overlaps": chrome_overlaps,
+        "component_crowding_warning": bool(crowded_components),
+        "crowded_components": crowded_components,
         "clipped_text_warning": bool(clipped_texts),
         "clipped_texts": clipped_texts,
         "frame_overflow_warning": bool(frame_overflow_texts),
         "frame_overflow_texts": frame_overflow_texts,
     }
+
+
+def _build_layout_fix_hints(layout_diag: dict[str, Any]) -> list[str]:
+    """为命中的制图卫生或排版告警生成单条可执行的代码级修复提示。"""
+    hyg = layout_diag.get("hygiene") or {}
+    typo = layout_diag.get("typography") or {}
+    rules: tuple[tuple[bool, str], ...] = (
+        (
+            bool(hyg.get("chrome_overlap_warning")),
+            "Move scalebar/north arrow via finalize_map_panel(..., loc='auto', north_loc='auto') AFTER legends/colorbars, or pass an explicit quiet corner.",
+        ),
+        (
+            bool(hyg.get("component_crowding_warning")),
+            "Increase GridSpec hspace/wspace or use create_composite_layout / create_study_area_layout so panel labels, titles, and colorbars have >=6pt breathing room.",
+        ),
+        (
+            bool(hyg.get("clipped_text_warning")),
+            "Keep titles/legends/labels inside figure bounds by adjusting subplots_adjust margins, shortening labels, or moving legends inside lay.ax_legend.",
+        ),
+        (
+            bool(hyg.get("frame_overflow_warning")),
+            "Use label_context_polygons(ax, gdf, col, exclude_geom=...) for neighbor labels so text never overflows the map frame.",
+        ),
+        (
+            bool(hyg.get("callout_box_warning")),
+            "Remove opaque bbox= patches on map annotations; use plain haloed text or add_leader_callouts instead.",
+        ),
+        (
+            bool(hyg.get("bare_axis_label_warning")),
+            "Clear bare Easting/Northing/Longitude/Latitude axis labels or call finalize_map_panel(ax, crs=..., graticule=True).",
+        ),
+        (
+            bool(hyg.get("duplicate_axis_ticks_warning")),
+            "Call add_graticule_frame(ax, crs=...) / finalize_map_panel so raw numeric projected ticks are hidden when DMS ticks are drawn.",
+        ),
+        (
+            bool(hyg.get("subtitle_detected_warning")),
+            "Remove stacked secondary figure subtitle; keep a single clean title or panel headers.",
+        ),
+        (
+            bool(hyg.get("china_standard_map_warning")),
+            "Use plot_china_standard_map(..., add_scs_inset=True) with CHINA_ALBERS_PROJ and the bundled ten-dash line.",
+        ),
+        (
+            bool(typo.get("small_text_warning")),
+            "Keep all text >= 10 pt (use theme['fonts']['T4']=10, T3=12, T2=14, T1=16 from apply_publication_theme).",
+        ),
+        (
+            bool(typo.get("non_even_font_warning")),
+            "Snap custom font sizes to even integers (10/12/14/16 pt) via apply_publication_theme.",
+        ),
+        (
+            bool(layout_diag.get("excessive_margin_warning")),
+            "Tighten subplots_adjust margins or canvas aspect ratio to reduce empty outer whitespace.",
+        ),
+    )
+    return [hint for triggered, hint in rules if triggered]
 
 
 def export_figure(
@@ -577,6 +804,7 @@ def export_figure(
     layout_diagnostics = _compute_layout_diagnostics(preview)
     layout_diagnostics["typography"] = _compute_typography_diagnostics(figure, height)
     layout_diagnostics["hygiene"] = hygiene_diag
+    layout_diagnostics["fix_hints"] = _build_layout_fix_hints(layout_diagnostics)
     timings["diagnostics_ms"] = (perf_counter() - measured) * 1000 + hygiene_ms
     panels = [{"name": panel.name, "crs": panel.crs,
                "extent": [panel.axes.get_xlim()[0], panel.axes.get_ylim()[0], panel.axes.get_xlim()[1], panel.axes.get_ylim()[1]],

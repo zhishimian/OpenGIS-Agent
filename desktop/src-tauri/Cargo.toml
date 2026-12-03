@@ -1,6 +1,6 @@
 [package]
 name = "opengis-studio"
-version = "9.1.0"
+version = "9.2.2"
 description = "OpenGIS Studio Desktop Application"
 authors = ["OpenGIS-Agent Contributors"]
 edition = "2021"

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "gis-agent"
-version = "9.1.0"
+version = "9.2.2"
 description = "OpenGIS-Agent: Verifiable Geospatial Coding & Publication-Grade Cartography Agent (Python / GeoPandas / Rasterio / PyQGIS / MCP)"
 readme = "README.md"
 requires-python = ">=3.11"

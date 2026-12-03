@@ -24,6 +24,7 @@ export function ChatPanel({ onOpenResult }: { onOpenResult: (figurePath?: string
     toolFeed,
     busy,
     waiting,
+    chatDraft,
     selectedLayerPaths,
     selectedFids,
     drawnBboxWgs84,
@@ -41,12 +42,20 @@ export function ChatPanel({ onOpenResult }: { onOpenResult: (figurePath?: string
     addLayerByPath,
     setActiveTab,
     setSelectedExecId,
+    setChatDraft,
   } = useStudioStore();
 
   const [input, setInput] = useState("");
   const [planOpen, setPlanOpen] = useState(true);
   const [customReply, setCustomReply] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (chatDraft) {
+      setInput((prev) => (prev.trim() ? `${prev.trim()}\n${chatDraft}` : chatDraft));
+      setChatDraft("");
+    }
+  }, [chatDraft, setChatDraft]);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -76,18 +85,18 @@ export function ChatPanel({ onOpenResult }: { onOpenResult: (figurePath?: string
   };
 
   return (
-    <section className="flex flex-col h-full bg-white border-r border-slate-200 min-w-0">
+    <section className="flex flex-col flex-1 bg-white min-w-0 min-h-0">
       {plan.steps.length > 0 && (
-        <div className="border-b border-slate-200 bg-slate-50/70 shrink-0">
+        <div className="border-b border-[#e7ece9] bg-[#f8faf9] shrink-0">
           <button
             onClick={() => setPlanOpen((v) => !v)}
-            className="w-full px-3 py-2 flex items-center justify-between text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+            className="w-full px-3 py-1.5 flex items-center justify-between text-xs font-medium text-[#172126] hover:bg-[#eef2f0] cursor-pointer"
           >
             <div className="flex items-center gap-1.5 min-w-0">
               {planOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
               <span className="truncate">{plan.goal || "执行计划"}</span>
             </div>
-            <span className="text-[11px] px-1.5 py-0.5 rounded bg-sky-100 text-sky-700 shrink-0">
+            <span className="text-[11px] px-1.5 py-0.5 rounded bg-[#eaf5f3] text-[#0f766e] shrink-0">
               {completedSteps}/{plan.steps.length}
             </span>
           </button>
@@ -115,7 +124,7 @@ export function ChatPanel({ onOpenResult }: { onOpenResult: (figurePath?: string
           if (msg.role === "user" && msg.origin !== "program") {
             return (
               <div key={idx} className="flex justify-end">
-                <div className="bg-sky-600 text-white rounded-2xl rounded-tr-sm px-3.5 py-2 max-w-[90%] text-sm whitespace-pre-wrap leading-relaxed shadow-sm">
+                <div className="bg-[#0f766e] text-white rounded-lg rounded-tr-xs px-3 py-2 max-w-[90%] text-xs whitespace-pre-wrap leading-relaxed">
                   {msg.content}
                 </div>
               </div>
@@ -217,12 +226,12 @@ export function ChatPanel({ onOpenResult }: { onOpenResult: (figurePath?: string
               <span>Agent 正在思考并执行空间步骤…</span>
             </div>
             {toolFeed.length > 0 && <details><summary className="cursor-pointer">工具调用（{toolFeed.length}）</summary>
-            {toolFeed.map((t) => (
-              <div key={t.id} className="flex items-center justify-between text-[11px] text-slate-600 font-mono pl-5">
-                <span>{t.tool}</span>
-                <span>{t.status === "running" ? "执行中" : `${((t.elapsedMs || 0) / 1000).toFixed(1)}s`}</span>
-              </div>
-            ))}</details>}
+              {toolFeed.map((t) => (
+                <div key={t.id} className="flex items-center justify-between text-[11px] text-slate-600 font-mono pl-5">
+                  <span>{t.tool}</span>
+                  <span>{t.status === "running" ? "执行中" : `${((t.elapsedMs || 0) / 1000).toFixed(1)}s`}</span>
+                </div>
+              ))}</details>}
           </div>
         )}
 
@@ -243,11 +252,10 @@ export function ChatPanel({ onOpenResult }: { onOpenResult: (figurePath?: string
                   <button
                     key={opt.id}
                     onClick={() => void replyCheckpoint(customReply.trim(), opt.id)}
-                    className={`w-full text-left px-3 py-2 rounded-lg border text-xs transition cursor-pointer ${
-                      opt.recommended
-                        ? "bg-white border-sky-500 hover:bg-sky-50 text-slate-900 font-medium"
-                        : "bg-white/80 border-slate-200 hover:bg-white text-slate-700"
-                    }`}
+                    className={`w-full text-left px-3 py-2 rounded-lg border text-xs transition cursor-pointer ${opt.recommended
+                      ? "bg-white border-sky-500 hover:bg-sky-50 text-slate-900 font-medium"
+                      : "bg-white/80 border-slate-200 hover:bg-white text-slate-700"
+                      }`}
                   >
                     <div className="flex items-center justify-between">
                       <span>{opt.label}</span>
@@ -287,72 +295,82 @@ export function ChatPanel({ onOpenResult }: { onOpenResult: (figurePath?: string
         selectedFids.length > 0 ||
         clickedPointWgs84 ||
         figureAnnotations.length > 0) && (
-        <div className="px-3 py-1.5 bg-slate-50 border-t border-slate-200 flex flex-wrap gap-1.5 shrink-0">
-          {selectedLayerPaths.map((p) => (
-            <span key={p} className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-sky-100 text-sky-800">
-              <Layers className="w-3 h-3" />
-              {p.split(/[\\/]/).pop()}
-              <button onClick={() => toggleLayerSelectedForContext(p)} className="hover:text-rose-600 cursor-pointer">
-                <X className="w-3 h-3" />
-              </button>
-            </span>
-          ))}
-          {drawnBboxWgs84 && (
-            <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800">
-              <Compass className="w-3 h-3" />
-              AOI 范围
-              <button onClick={() => setDrawnAoi(null, null)} className="hover:text-rose-600 cursor-pointer">
-                <X className="w-3 h-3" />
-              </button>
-            </span>
-          )}
-          {selectedFids.length > 0 && (
-            <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
-              FID x{selectedFids.length}
-              <button onClick={() => setSelectedFids([])} className="hover:text-rose-600 cursor-pointer">
-                <X className="w-3 h-3" />
-              </button>
-            </span>
-          )}
-          {clickedPointWgs84 && (
-            <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-teal-100 text-teal-800">
-              <Crosshair className="w-3 h-3" />
-              {clickedPointWgs84[0].toFixed(3)}, {clickedPointWgs84[1].toFixed(3)}
-              <button onClick={() => setClickedPoint(null)} className="hover:text-rose-600 cursor-pointer">
-                <X className="w-3 h-3" />
-              </button>
-            </span>
-          )}
-          {figureAnnotations.map((ann) => (
-            <span key={ann.id} className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 max-w-[200px]">
-              <ImageIcon className="w-3 h-3 shrink-0" />
-              <span className="truncate">图注：{ann.note}</span>
-              <button onClick={() => removeFigureAnnotation(ann.id)} className="hover:text-rose-950 shrink-0 cursor-pointer">
-                <X className="w-3 h-3" />
-              </button>
-            </span>
-          ))}
-        </div>
-      )}
+          <div className="px-3 py-1.5 bg-slate-50 border-t border-slate-200 flex flex-wrap gap-1.5 shrink-0">
+            {selectedLayerPaths.map((p) => (
+              <span key={p} className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-sky-100 text-sky-800">
+                <Layers className="w-3 h-3" />
+                {p.split(/[\\/]/).pop()}
+                <button onClick={() => toggleLayerSelectedForContext(p)} className="hover:text-rose-600 cursor-pointer">
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            ))}
+            {drawnBboxWgs84 && (
+              <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800">
+                <Compass className="w-3 h-3" />
+                AOI 范围
+                <button onClick={() => setDrawnAoi(null, null)} className="hover:text-rose-600 cursor-pointer">
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            )}
+            {selectedFids.length > 0 && (
+              <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                FID x{selectedFids.length}
+                <button onClick={() => setSelectedFids([])} className="hover:text-rose-600 cursor-pointer">
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            )}
+            {clickedPointWgs84 && (
+              <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-teal-100 text-teal-800">
+                <Crosshair className="w-3 h-3" />
+                {clickedPointWgs84[0].toFixed(3)}, {clickedPointWgs84[1].toFixed(3)}
+                <button onClick={() => setClickedPoint(null)} className="hover:text-rose-600 cursor-pointer">
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            )}
+            {figureAnnotations.map((ann) => (
+              <span key={ann.id} className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 max-w-[200px]">
+                <ImageIcon className="w-3 h-3 shrink-0" />
+                <span className="truncate">图注：{ann.note}</span>
+                <button onClick={() => removeFigureAnnotation(ann.id)} className="hover:text-rose-950 shrink-0 cursor-pointer">
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
 
       {messages.length === 0 && !busy && !waiting && (
-        <div className="chat-intro">
-          <h2>开始空间分析</h2>
-          <p>描述你的任务，或从工作目录中的数据开始。</p>
-          <button onClick={() => setInput("列出工作目录中的空间数据")}>列出工作目录中的空间数据 ↗</button>
+        <div className="px-4 py-5 text-center space-y-2 text-[#849299] text-xs">
+          <div className="text-sm font-semibold text-[#172126]">AI 空间分析与制图</div>
+          <button
+            onClick={() => setInput("列出工作目录中的空间数据")}
+            className="px-3 py-1.5 rounded border border-[#d8e0dc] bg-[#f8faf9] hover:border-[#99d5cd] text-[#0f766e] text-xs"
+          >
+            列出工作区空间数据 ↗
+          </button>
         </div>
       )}
-      <label className="policy-select">执行方式
-        <select aria-label="执行方式" value={executionPolicy} onChange={(e) => {
-          const policy = e.target.value;
-          if (policy === "auto" || policy === "plan_first" || policy === "step_review") setExecutionPolicy(policy);
-        }}>
-          <option value="auto" data-help="由助手连续执行分析步骤">自动推进</option>
-          <option value="plan_first" data-help="先确认分析计划，再开始计算">先审计划</option>
-          <option value="step_review" data-help="生成地图后暂停，等待批注">出图精修</option>
+      <div className="px-2.5 py-1 flex items-center justify-between text-[11px] text-[#4b5b63] border-t border-[#e7ece9] bg-[#f8faf9]">
+        <span>执行策略</span>
+        <select
+          aria-label="执行方式"
+          value={executionPolicy}
+          onChange={(e) => {
+            const policy = e.target.value;
+            if (policy === "auto" || policy === "plan_first" || policy === "step_review") setExecutionPolicy(policy);
+          }}
+          className="h-6 px-2 rounded border border-[#d8e0dc] bg-white text-[11px] text-[#0f766e] font-medium"
+        >
+          <option value="auto">自动推进</option>
+          <option value="plan_first">先审计划</option>
+          <option value="step_review">出图精修</option>
         </select>
-      </label>
-      <form onSubmit={handleSend} className="p-2.5 border-t border-slate-200 bg-white flex items-end gap-2 shrink-0">
+      </div>
+      <form onSubmit={handleSend} className="p-2.5 border-t border-[#d8e0dc] bg-white flex items-end gap-2 shrink-0">
         <textarea
           rows={2}
           value={input}
@@ -363,25 +381,24 @@ export function ChatPanel({ onOpenResult }: { onOpenResult: (figurePath?: string
               void handleSend();
             }
           }}
-          placeholder={waiting ? "输入对当前检查点的补充指令..." : "描述分析或制图任务…"}
+          placeholder={waiting ? "输入补充指令..." : "描述空间分析或制图任务…"}
           aria-label="任务描述"
-          className="min-w-0 flex-1 resize-none border border-slate-300 rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-sky-500"
+          className="min-w-0 flex-1 resize-none border border-[#d8e0dc] rounded px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#0f766e]"
         />
         {busy ? (
           <button
             type="button"
             onClick={() => void stopRun()}
-            className="h-9 px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium flex items-center gap-1.5 shrink-0 cursor-pointer"
-            title="协作中止当前子进程并在原会话继续纠偏"
+            className="h-8 px-3 rounded bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium flex items-center gap-1 shrink-0 cursor-pointer"
           >
             <Square className="w-3.5 h-3.5 fill-current" />
-            停止并纠偏
+            停止
           </button>
         ) : (
           <button
             type="submit"
             disabled={!input.trim()}
-            className="h-9 px-3.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-xs font-medium flex items-center gap-1 shrink-0 cursor-pointer"
+            className="h-8 px-3 rounded bg-[#0f766e] hover:bg-[#115e59] disabled:opacity-40 text-white text-xs font-medium flex items-center gap-1 shrink-0 cursor-pointer"
           >
             <Send className="w-3.5 h-3.5" />
             发送

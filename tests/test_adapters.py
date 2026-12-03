@@ -313,7 +313,7 @@ def test_stdio_mcp_server_protocol_and_subprocess(tmp_path: Path, monkeypatch: p
         tool_names = {t["name"] for t in lines[1]["result"]["tools"]}
         assert {"list_gis_skills", "probe_gis_environment", "inspect_data"}.issubset(tool_names)
         skills_payload = json.loads(lines[2]["result"]["content"][0]["text"])
-        assert skills_payload["ok"] and len(skills_payload["skills"]) == 7
+        assert skills_payload["ok"] and len(skills_payload["skills"]) == 8
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -331,6 +331,7 @@ def test_standalone_config_without_qgis_dir_and_harness_adapter(tmp_path: Path, 
     for key in list(configuration.os.environ):
         if key.startswith("GIS_AGENT_"):
             monkeypatch.delenv(key)
+    monkeypatch.setenv("GIS_AGENT_QGIS_DISABLE", "1")
     monkeypatch.setattr(configuration, "load_dotenv", lambda _: None)
     cfg = AppConfig.from_env(tmp_path)
     assert cfg.qgis is None
@@ -349,6 +350,7 @@ def test_standalone_config_without_qgis_dir_and_harness_adapter(tmp_path: Path, 
         assert "run_python_script" in agent.registry.tools
         assert agent.run(messages)["status"] == "answer"
 
+    monkeypatch.delenv("GIS_AGENT_QGIS_DISABLE", raising=False)
     monkeypatch.setenv("GIS_AGENT_QGIS_DIR", str(qgis_dir))
     harness_tools = build_harness_tools(tmp_path)
     assert {"inspect_data", "summarize_fields", "check_spatial_relation", "probe_gis_environment", "search_qgis_tools", "run_qgis_algorithm"} <= set(harness_tools)

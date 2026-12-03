@@ -21,6 +21,7 @@ from gis_agent.core.memory import MemoryStore, MemoryTurn
 from gis_agent.core.model import ModelReply, TokenCounter
 from gis_agent.core.planning import Plan
 from gis_agent.integrations.llm import chat, make_token_counter
+from gis_agent.integrations.arcgis.client import ArcGISProClient
 from gis_agent.integrations.qgis.catalog import load_catalog, make_search_tool
 from gis_agent.integrations.qgis.client import QGISClient
 from gis_agent.persistence.checkpoints import SqliteCheckpointer
@@ -31,6 +32,7 @@ from gis_agent.persistence.sessions import SessionStore
 from gis_agent.prompts import render_prompt
 from gis_agent.runtime.probe import runtime_capabilities
 from gis_agent.skills import skill_index
+from gis_agent.tools.arcgis_tool import make_arcgis_tools
 from gis_agent.tools.base import Tool
 from gis_agent.tools.builtin import builtin_tools
 from gis_agent.tools.files import make_file_tools
@@ -234,10 +236,18 @@ class AgentFactory:
                     cancel_event=cancel_event,
                 ),
             ]
+        arcgis_tools: list[Tool] = []
+        if self.config.arcgis_pro is not None:
+            arcgis_tools = make_arcgis_tools(
+                ArcGISProClient(self.config.arcgis_pro.propy_launcher, cancel_event=cancel_event),
+                protected_paths=protected_paths,
+                cancel_event=cancel_event,
+            )
         tools = [
             *builtin_tools,
             *make_file_tools(allowed_roots=allowed_write_roots, protected_paths=protected_paths),
             *qgis_tools,
+            *arcgis_tools,
             *make_qgis_python_tools(
                 python_launcher,
                 output_dir / "python_logs",
@@ -287,6 +297,8 @@ class AgentFactory:
             runtime_capabilities=runtime_capabilities(
                 python_launcher,
                 has_qgis_process=(self.qgis is not None),
+                has_arcgis_pro=(self.config.arcgis_pro is not None),
+                arcgis_pro_version=(self.config.arcgis_pro.version if self.config.arcgis_pro else None),
             ),
         )
 

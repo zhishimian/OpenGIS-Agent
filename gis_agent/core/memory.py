@@ -284,7 +284,7 @@ def extract_memories(
         return {"status": "disabled"}
     ignored_tools = {
         "read_file", "read_session_messages", "search_memory", "remember_memory", "forget_memory",
-        "update_plan", "finish_task", "search_qgis_tools",
+        "update_plan", "finish_task", "search_qgis_tools", "search_arcpy_tools",
     }
     evidence = []
     projected = session.project(messages, 2000)

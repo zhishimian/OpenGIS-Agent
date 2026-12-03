@@ -308,6 +308,7 @@ class WorkspaceService:
                 "is_dir": False,
                 "kind": self._classify_path(p),
                 "bytes": p.stat().st_size if p.is_file() else 0,
+                "is_spatial": p.suffix.lower() in SPATIAL_EXTS,
                 "attached": True,
             }
             for p in attached

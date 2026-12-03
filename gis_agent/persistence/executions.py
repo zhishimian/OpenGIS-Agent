@@ -16,7 +16,7 @@ from gis_agent.persistence.sessions import SessionStore
 
 QUIET_TOOLS = {
     "execution_history", "read_session_messages", "read_file", "search_text",
-    "list_files", "read_image", "search_qgis_tools", "update_plan", "finish_task",
+    "list_files", "read_image", "search_qgis_tools", "search_arcpy_tools", "update_plan", "finish_task",
 }
 logger = logging.getLogger(__name__)
 

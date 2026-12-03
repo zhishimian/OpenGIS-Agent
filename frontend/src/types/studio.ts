@@ -1,5 +1,6 @@
 export type ExecutionPolicy = "auto" | "plan_first" | "step_review";
 export type WorkspaceTab = "map" | "figures" | "code";
+export type RightPaneTab = "chat" | "symbology" | "layout";
 export type MapToolMode = "pan" | "identify" | "bbox" | "polygon" | "select_fid";
 export type BasemapKind = "offline" | "positron" | "dark" | "osm";
 export type LayerRole = "result" | "intermediate" | "input";

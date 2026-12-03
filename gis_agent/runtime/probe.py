@@ -128,12 +128,24 @@ def _cached_runtime_capabilities(launcher_str: str, has_qgis_process: bool) -> d
     }
 
 
-def runtime_capabilities(launcher: Path, *, has_qgis_process: bool = False) -> dict[str, Any]:
+def runtime_capabilities(
+    launcher: Path,
+    *,
+    has_qgis_process: bool = False,
+    has_arcgis_pro: bool = False,
+    arcgis_pro_version: str | None = None,
+) -> dict[str, Any]:
     if not launcher.is_file():
-        return {
+        caps = {
             "mode": "qgis_only" if has_qgis_process else "minimal",
             "has_qgis": has_qgis_process,
             "tier_b_available": [],
             "cartography_available": [],
         }
-    return dict(_cached_runtime_capabilities(str(launcher.expanduser().resolve()), has_qgis_process))
+    else:
+        caps = dict(_cached_runtime_capabilities(str(launcher.expanduser().resolve()), has_qgis_process))
+    if has_arcgis_pro:
+        caps["has_arcgis_pro"] = True
+        if arcgis_pro_version:
+            caps["arcgis_pro_version"] = arcgis_pro_version
+    return caps
