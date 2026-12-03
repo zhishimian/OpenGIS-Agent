@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "OpenGIS Studio",
-  "version": "9.1.0",
+  "version": "9.2.2",
   "identifier": "org.opengis.studio",
   "build": {
     "beforeDevCommand": "",

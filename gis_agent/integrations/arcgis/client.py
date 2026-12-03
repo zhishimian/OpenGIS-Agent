@@ -11,7 +11,7 @@ from threading import Event
 from time import perf_counter
 from typing import Any
 
-from gis_agent.runtime.runner import terminate_process_tree
+from gis_agent.runtime.runner import snapshot_files, terminate_process_tree
 
 _RESULT_MARKER = "__OPENGIS_ARCPY_RESULT__:"
 
@@ -147,14 +147,103 @@ except Exception as exc:
         "messages": msgs,
         "traceback": traceback.format_exc()[-1500:],
     }
-finally:
-    if checked_out and extension:
-        try:
-            arcpy.CheckInExtension(extension)
-        except Exception:
-            pass
 
-print("__OPENGIS_ARCPY_RESULT__:" + json.dumps(payload, ensure_ascii=False))
+# Each propy.bat invocation runs in a short-lived isolated subprocess whose exit automatically releases extensions;
+# explicit CheckInExtension after GP/arcpy.na calls can trigger 0xC0000005 in ArcGIS Pro 3.1.x.
+print("__OPENGIS_ARCPY_RESULT__:" + json.dumps(payload, ensure_ascii=False), flush=True)
+"""
+
+_RUN_USER_SCRIPT = """
+import json
+import runpy
+import sys
+from pathlib import Path
+import traceback
+import arcpy
+
+cfg = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+script_path = Path(cfg["script_path"])
+arguments = [str(a) for a in (cfg.get("arguments") or [])]
+extensions = [str(e) for e in (cfg.get("extensions") or []) if str(e).strip()]
+workspace = cfg.get("workspace")
+overwrite = bool(cfg.get("overwrite", True))
+
+arcpy.env.overwriteOutput = overwrite
+if workspace:
+    arcpy.env.workspace = workspace
+
+checked_out = []
+payload = None
+try:
+    for ext in extensions:
+        status = str(arcpy.CheckExtension(ext))
+        if status != "Available":
+            payload = {
+                "ok": False,
+                "status": "extension_unavailable",
+                "error_code": "EXTENSION_UNAVAILABLE",
+                "script_path": str(script_path),
+                "extension": ext,
+                "extension_status": status,
+                "error": f"ArcGIS Pro 扩展许可 {ext} 不可用（状态: {status}），请改用 QGIS/GRASS 或 GeoPython 回退方案。",
+            }
+            break
+        arcpy.CheckOutExtension(ext)
+        checked_out.append(ext)
+
+    if payload is None:
+        script_dir = str(script_path.parent)
+        if script_dir not in sys.path:
+            sys.path.insert(0, script_dir)
+        sys.argv = [str(script_path), *arguments]
+        # Avoid ArcGIS Pro 3.1.x standalone 0xC0000005 crash on manual CheckInExtension; subprocess exit releases licenses.
+        arcpy.CheckInExtension = lambda *a, **k: "CheckedIn"
+        try:
+            runpy.run_path(str(script_path), run_name="__main__")
+            msgs = str(arcpy.GetMessages() or "")[-2500:]
+            payload = {
+                "ok": True,
+                "status": "completed",
+                "script_path": str(script_path),
+                "extensions": checked_out,
+                "messages": msgs,
+            }
+        except SystemExit as exit_exc:
+            code = exit_exc.code
+            msgs = str(arcpy.GetMessages() or "")[-2500:]
+            if code in (None, 0):
+                payload = {
+                    "ok": True,
+                    "status": "completed",
+                    "script_path": str(script_path),
+                    "extensions": checked_out,
+                    "messages": msgs,
+                }
+            else:
+                payload = {
+                    "ok": False,
+                    "status": "failed",
+                    "returncode": code,
+                    "script_path": str(script_path),
+                    "error": f"ArcPy script exited with status {code}",
+                    "messages": msgs,
+                }
+except Exception as exc:
+    msgs = ""
+    try:
+        msgs = str(arcpy.GetMessages() or "")[-2500:]
+    except Exception:
+        pass
+    payload = {
+        "ok": False,
+        "status": "failed",
+        "script_path": str(script_path),
+        "error": f"{type(exc).__name__}: {exc}",
+        "messages": msgs,
+        "traceback": traceback.format_exc()[-2000:],
+    }
+
+print("__OPENGIS_ARCPY_RESULT__:" + json.dumps(payload, ensure_ascii=False), flush=True)
 """
 
 
@@ -179,6 +268,7 @@ class ArcGISProClient:
         payload_json: dict[str, Any] | None = None,
         *,
         timeout: int | None = None,
+        include_stdout: bool = False,
     ) -> dict[str, Any]:
         effective_timeout = timeout or self.timeout
         started = perf_counter()
@@ -193,7 +283,24 @@ class ArcGISProClient:
                 cfg_path.write_text(json.dumps(payload_json, ensure_ascii=False), encoding="utf-8")
                 args.append(str(cfg_path))
             out_path, err_path = tmp_dir / "stdout.txt", tmp_dir / "stderr.txt"
-            env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+            env = {
+                k: v
+                for k, v in os.environ.items()
+                if k not in (
+                    "PYTHONPATH",
+                    "PYTHONHOME",
+                    "PYTHONUSERBASE",
+                    "VIRTUAL_ENV",
+                    "CONDA_PREFIX",
+                    "CONDA_DEFAULT_ENV",
+                    "PROJ_LIB",
+                    "PROJ_DATA",
+                    "GDAL_DATA",
+                )
+            }
+            env["PYTHONNOUSERSITE"] = "1"
+            env["PYTHONUTF8"] = "1"
+            env["PYTHONIOENCODING"] = "utf-8"
             with (
                 open(os.devnull, "rb") as stdin_f,
                 out_path.open("wb") as stdout_f,
@@ -236,10 +343,15 @@ class ArcGISProClient:
             stderr = err_path.read_text(encoding="utf-8", errors="replace")
         elapsed_ms = round((perf_counter() - started) * 1000, 1)
         parsed = _extract_result(stdout)
+        user_stdout = "\n".join(
+            line for line in stdout.splitlines() if not line.strip().startswith(_RESULT_MARKER)
+        ).strip()
         if parsed is not None:
             parsed["elapsed_ms"] = elapsed_ms
-            if stderr.strip() and not parsed.get("ok"):
-                parsed["stderr"] = stderr[-800:]
+            if include_stdout and user_stdout:
+                parsed["stdout"] = user_stdout[-4000:]
+            if stderr.strip() and (include_stdout or not parsed.get("ok")):
+                parsed["stderr"] = stderr[-2000:]
             return parsed
         return {
             "ok": False,
@@ -275,3 +387,42 @@ class ArcGISProClient:
             },
             timeout=timeout_sec,
         )
+
+    def run_script(
+        self,
+        script_path: Path,
+        *,
+        arguments: list[str] | None = None,
+        extensions: list[str] | None = None,
+        workspace: str | None = None,
+        overwrite: bool = True,
+        timeout_sec: int = 600,
+        protected_paths: tuple[Path, ...] = (),
+    ) -> dict[str, Any]:
+        resolved_script = Path(script_path).expanduser().resolve()
+        before_protected = snapshot_files(protected_paths) if protected_paths else {}
+        result = self._run_propy_script(
+            _RUN_USER_SCRIPT,
+            {
+                "script_path": str(resolved_script),
+                "arguments": [str(a) for a in (arguments or [])],
+                "extensions": [str(e) for e in (extensions or []) if str(e).strip()],
+                "workspace": workspace,
+                "overwrite": overwrite,
+            },
+            timeout=timeout_sec,
+            include_stdout=True,
+        )
+        if protected_paths:
+            after_protected = snapshot_files(protected_paths)
+            changed = sorted(
+                path
+                for path in set(before_protected) | set(after_protected)
+                if before_protected.get(path) != after_protected.get(path)
+            )
+            if changed:
+                result["ok"] = False
+                result["status"] = "protected_input_modified"
+                result["tampered_inputs"] = changed
+                result["error"] = f"ArcPy 脚本执行期间修改了受保护输入路径：{', '.join(changed[:5])}"
+        return result

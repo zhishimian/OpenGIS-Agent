@@ -1,4 +1,4 @@
-"""ArcGIS Pro (`arcpy`) 静态双工具契约：search_arcpy_tools 与 run_arcpy_tool。"""
+"""ArcGIS Pro (`arcpy`) 三工具契约：search_arcpy_tools、run_arcpy_tool 与 run_arcpy_script。"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -102,6 +102,49 @@ def run_arcpy_tool(
     )
 
 
+def run_arcpy_script(
+    client: ArcGISProClient,
+    protected_paths: tuple[Path, ...],
+    script_path: str,
+    *,
+    arguments: list[str] | None = None,
+    extensions: list[str] | None = None,
+    workspace: str | None = None,
+    overwrite: bool = True,
+    timeout_sec: int = 600,
+) -> dict[str, Any]:
+    if not isinstance(script_path, str) or not script_path.strip():
+        return {"ok": False, "status": "failed", "error": "必须提供非空 script_path。"}
+    target = Path(script_path.strip()).expanduser().resolve()
+    if not target.is_file():
+        return {"ok": False, "status": "failed", "script_path": str(target), "error": f"ArcPy 脚本文件不存在：{target}"}
+    if not isinstance(timeout_sec, int) or isinstance(timeout_sec, bool) or not 10 <= timeout_sec <= 900:
+        return {"ok": False, "status": "failed", "script_path": str(target), "error": "timeout_sec 必须在 10 到 900 秒之间。"}
+    if arguments is not None and (not isinstance(arguments, list) or not all(isinstance(a, str) for a in arguments)):
+        return {"ok": False, "status": "failed", "script_path": str(target), "error": "arguments 必须是字符串数组。"}
+    if extensions is not None and (not isinstance(extensions, list) or not all(isinstance(e, str) for e in extensions)):
+        return {"ok": False, "status": "failed", "script_path": str(target), "error": "extensions 必须是字符串数组。"}
+
+    resolved_protected = [p.expanduser().resolve() for p in protected_paths] if protected_paths else []
+    if any(target == root or target.is_relative_to(root) for root in resolved_protected):
+        return {
+            "ok": False,
+            "status": "failed",
+            "script_path": str(target),
+            "error": f"禁止直接从受保护输入路径执行脚本：{target}",
+        }
+
+    return client.run_script(
+        target,
+        arguments=arguments,
+        extensions=extensions,
+        workspace=workspace,
+        overwrite=overwrite,
+        timeout_sec=timeout_sec,
+        protected_paths=protected_paths,
+    )
+
+
 def make_arcgis_tools(
     client: ArcGISProClient,
     *,
@@ -167,4 +210,37 @@ def make_arcgis_tools(
             timeout_sec=timeout_sec,
         ),
     )
-    return [search_tool, run_tool]
+    run_script_tool = Tool(
+        name="run_arcpy_script",
+        description=(
+            "在单个隔离的 ArcGIS Pro propy.bat 进程中执行完整多步 arcpy Python 脚本。"
+            "适用于需要保持内存图层/工作空间状态的工作流，例如创建 FileGDB 与要素数据集、"
+            "构建 Network Dataset (`BuildNetwork`)、Network Analyst (`MakeServiceAreaAnalysisLayer` / "
+            "`MakeODCostMatrixAnalysisLayer` -> `AddLocations` -> `Solve` -> `CopyFeatures`)、"
+            "多步 DEM 水文分析或 3D 表面计算。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "script_path": {"type": "string", "description": "自包含 arcpy 脚本的绝对路径（需先用 write_file 写入输出目录）。"},
+                "arguments": {"type": "array", "items": {"type": "string"}, "description": "可选命令行参数列表。"},
+                "extensions": {"type": "array", "items": {"type": "string"}, "description": "可选需签出的扩展许可列表，如 ['Network'] 或 ['Spatial']。"},
+                "workspace": {"type": "string", "description": "可选默认 arcpy.env.workspace 路径（文件夹或 .gdb）。"},
+                "overwrite": {"type": "boolean", "description": "是否允许覆盖输出（默认 true）。"},
+                "timeout_sec": {"type": "integer", "minimum": 10, "maximum": 900, "description": "超时秒数（10–900，默认 600）。"},
+            },
+            "required": ["script_path"],
+            "additionalProperties": False,
+        },
+        function=lambda script_path, arguments=None, extensions=None, workspace=None, overwrite=True, timeout_sec=600: run_arcpy_script(
+            effective_client,
+            protected_paths,
+            script_path,
+            arguments=arguments,
+            extensions=extensions,
+            workspace=workspace,
+            overwrite=overwrite,
+            timeout_sec=timeout_sec,
+        ),
+    )
+    return [search_tool, run_tool, run_script_tool]

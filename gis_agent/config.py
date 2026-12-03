@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import shutil
 import sys
 
 from dotenv import load_dotenv
@@ -74,11 +75,87 @@ class QGISConfig:
     process_launcher: Path
     python_launcher: Path
     font_files: tuple[Path, ...] = ()
+    auto_detected: bool = False
 
     def __post_init__(self) -> None:
         for path in (self.process_launcher, self.python_launcher):
             if not path.is_file():
                 raise FileNotFoundError(f"QGIS 启动器不存在：{path}")
+
+
+def _qgis_launchers_in_dir(root: Path) -> tuple[Path, Path] | None:
+    bin_dir = root / "bin"
+    if not bin_dir.is_dir():
+        return None
+    if os.name == "nt":
+        pairs = (
+            ("qgis_process-qgis-ltr.bat", "python-qgis-ltr.bat"),
+            ("qgis_process-qgis.bat", "python-qgis.bat"),
+            ("qgis_process.bat", "python.exe"),
+        )
+    else:
+        pairs = (("qgis_process", "python3"), ("qgis_process", "python"))
+    for proc_name, py_name in pairs:
+        proc_path = bin_dir / proc_name
+        py_path = bin_dir / py_name
+        if proc_path.is_file() and py_path.is_file():
+            return proc_path, py_path
+    return None
+
+
+def _windows_drives() -> tuple[str, ...]:
+    if os.name != "nt":
+        return ()
+    if hasattr(os, "listdrives"):
+        return tuple(d.rstrip("\\/") for d in os.listdrives())
+    return tuple(f"{c}:" for c in "CDEFGHIJKLMNOPQRSTUVWXYZ" if Path(f"{c}:/").exists())
+
+
+def detect_qgis(project: Path | None = None, fonts: tuple[Path, ...] = ()) -> QGISConfig | None:
+    """探测本机 QGIS 启动器；支持显式环境变量优先、PATH 查找与 GIS_AGENT_QGIS_DISABLE=1 关闭。"""
+    if configured_bool("GIS_AGENT_QGIS_DISABLE", False):
+        return None
+    base = project or Path.cwd()
+    if os.environ.get("GIS_AGENT_QGIS_DIR") or os.environ.get("GIS_AGENT_QGIS_PROCESS"):
+        qgis_dir = configured_path("GIS_AGENT_QGIS_DIR", base, base)
+        return QGISConfig(
+            configured_path("GIS_AGENT_QGIS_PROCESS", qgis_dir / "bin/qgis_process-qgis-ltr.bat", base),
+            configured_path("GIS_AGENT_QGIS_PYTHON", qgis_dir / "bin/python-qgis-ltr.bat", base),
+            fonts,
+            auto_detected=False,
+        )
+    for cmd_name in (
+        ("qgis_process-qgis-ltr.bat", "qgis_process-qgis.bat", "qgis_process.bat", "qgis_process")
+        if os.name == "nt"
+        else ("qgis_process",)
+    ):
+        which_proc = shutil.which(cmd_name)
+        if which_proc:
+            found = _qgis_launchers_in_dir(Path(which_proc).resolve().parent.parent)
+            if found is not None:
+                return QGISConfig(found[0], found[1], fonts, auto_detected=True)
+    if os.name == "nt":
+        candidates: list[Path] = []
+        for drive in _windows_drives():
+            pf = Path(f"{drive}/Program Files")
+            if pf.is_dir():
+                candidates.extend(sorted(pf.glob("QGIS*"), reverse=True))
+            candidates.extend([Path(f"{drive}/OSGeo4W64"), Path(f"{drive}/OSGeo4W"), Path(f"{drive}/exe/qgis")])
+        for root in candidates:
+            found = _qgis_launchers_in_dir(root)
+            if found is not None:
+                return QGISConfig(found[0], found[1], fonts, auto_detected=True)
+    elif sys.platform == "darwin":
+        for root in (Path("/Applications/QGIS-LTR.app/Contents/MacOS"), Path("/Applications/QGIS.app/Contents/MacOS")):
+            found = _qgis_launchers_in_dir(root)
+            if found is not None:
+                return QGISConfig(found[0], found[1], fonts, auto_detected=True)
+    else:
+        for root in (Path("/usr"), Path("/usr/local"), Path("/opt/qgis")):
+            found = _qgis_launchers_in_dir(root)
+            if found is not None:
+                return QGISConfig(found[0], found[1], fonts, auto_detected=True)
+    return None
 
 
 @dataclass(frozen=True)
@@ -117,7 +194,7 @@ def detect_arcgis_pro(project: Path | None = None) -> ArcGISProConfig | None:
                     return ArcGISProConfig(cand, str(ver) if ver else None)
         except OSError:
             pass
-        for drive in ("C:", "D:", "E:"):
+        for drive in _windows_drives():
             for rel in (
                 "Program Files/ArcGIS/Pro/bin/Python/Scripts/propy.bat",
                 "ArcGIS/Pro/bin/Python/Scripts/propy.bat",
@@ -148,7 +225,7 @@ class AppConfig:
     def python_launcher(self) -> Path:
         if self.python_executable is not None:
             return self.python_executable
-        if self.qgis is not None:
+        if self.qgis is not None and not self.qgis.auto_detected:
             return self.qgis.python_launcher
         # Resolving a venv symlink launches the base interpreter without its GIS packages.
         return Path(sys.executable).absolute()
@@ -166,14 +243,7 @@ class AppConfig:
         project = project.expanduser().resolve()
         load_dotenv(project / ".env")
         fonts = configured_fonts(project)
-        qgis: QGISConfig | None = None
-        if os.environ.get("GIS_AGENT_QGIS_DIR") or os.environ.get("GIS_AGENT_QGIS_PROCESS"):
-            qgis_dir = configured_path("GIS_AGENT_QGIS_DIR", project, project)
-            qgis = QGISConfig(
-                configured_path("GIS_AGENT_QGIS_PROCESS", qgis_dir / "bin/qgis_process-qgis-ltr.bat", project),
-                configured_path("GIS_AGENT_QGIS_PYTHON", qgis_dir / "bin/python-qgis-ltr.bat", project),
-                fonts,
-            )
+        qgis = detect_qgis(project, fonts)
         explicit_python = (
             configured_path("GIS_AGENT_PYTHON", Path(sys.executable), project)
             if os.environ.get("GIS_AGENT_PYTHON")
