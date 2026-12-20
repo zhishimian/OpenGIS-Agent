@@ -27,7 +27,14 @@ def test_basemap_preferences_round_trip(tmp_path, basemap):
     settings_path.write_text(json.dumps(legacy), encoding="utf-8")
     workspace = WorkspaceService(tmp_path, settings_path=settings_path)
 
-    assert workspace.preferences() == {**legacy["preferences"], **EMPTY_CONFIG, "basemap_labels": True, "hillshade_overlay": False}
+    assert workspace.preferences() == {
+        **legacy["preferences"],
+        **EMPTY_CONFIG,
+        "basemap_labels": True,
+        "hillshade_overlay": False,
+        "show_title": True,
+        "show_graticule": True,
+    }
     saved = workspace.save_preferences(StudioPreferences(**PREFERENCES, basemap=basemap))
     assert saved["basemap"] == basemap
     assert workspace.preferences() == saved

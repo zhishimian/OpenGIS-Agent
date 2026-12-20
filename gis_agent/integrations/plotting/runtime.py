@@ -1206,7 +1206,7 @@ def _infer_map_panels(figure: Figure) -> tuple[MapPanel, ...]:
         if not ax.get_visible() or not ax.has_data():
             continue
         gid = ax.get_gid()
-        if gid in skip_gids:
+        if gid in skip_gids or ax.get_label() == "<colorbar>" or getattr(ax, "_colorbar", None) is not None:
             continue
         if any(type(c).__name__ == "BarContainer" for c in getattr(ax, "containers", [])):
             continue

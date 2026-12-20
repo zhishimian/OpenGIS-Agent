@@ -401,3 +401,140 @@ def test_full_pipeline_snapshot_override_and_server_apis(tmp_path: Path, monkeyp
     assert str(data_file.resolve()) in open_after_delete.json()["missing_inputs"]
     listed_after_delete = client.get("/api/layouts", headers=headers).json()["layouts"]
     assert str(data_file.resolve()) in listed_after_delete[0]["missing_inputs"]
+
+
+def test_two_panel_independent_instances_and_colorbar_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify 2-panel figures collect separate per-panel bboxes (no giant cross-panel union),
+    and hiding panel1's legend + resizing colorbar + editing panel title all take effect cleanly."""
+    import numpy as np
+    from gis_agent.integrations.plotting.chrome import add_clean_legend, add_continuous_colorbar
+
+    monkeypatch.delenv(LAYOUT_SPEC_ENV_VAR, raising=False)
+    configure_plotting()
+
+    def _build_and_export(out_dir: Path) -> dict:
+        fig, (ax0, ax1) = plt.subplots(1, 2, figsize=(10.0, 5.0), dpi=120)
+        fig.subplots_adjust(left=0.06, right=0.94, top=0.84, bottom=0.22, wspace=0.20)
+        try:
+            fig.suptitle("InSAR Comparison", fontsize=14)
+            im0 = ax0.imshow(np.linspace(0, 1, 16).reshape(4, 4), cmap="viridis")
+            ax0.set_title("形变速率", fontsize=12)
+            finalize_map_panel(ax0, crs="EPSG:4326", crs_units="degree", graticule=False, loc="lower left", north_loc="upper right")
+            add_clean_legend(ax0, [("Fault", "#b52a24", None)], title="图例 A", loc="upper left")
+            add_continuous_colorbar(fig, im0, bounds=[0.08, 0.08, 0.36, 0.05], orientation="horizontal", label="mm/yr")
+
+            im1 = ax1.imshow(np.linspace(1, 2, 16).reshape(4, 4), cmap="magma")
+            ax1.set_title("散射振幅", fontsize=12)
+            finalize_map_panel(ax1, crs="EPSG:4326", crs_units="degree", graticule=False, loc="lower left", north_loc="upper right")
+            add_clean_legend(ax1, [("Station", "#1d4ed8", None)], title="图例 B", loc="upper left")
+            add_continuous_colorbar(fig, im1, bounds=[0.56, 0.08, 0.36, 0.05], orientation="horizontal", label="dB")
+
+            return export_figure(
+                fig,
+                out_dir,
+                formats=("png",),
+                dpi=120,
+                map_panels=(MapPanel("panel0", ax0, "EPSG:4326"), MapPanel("panel1", ax1, "EPSG:4326")),
+            )
+        finally:
+            plt.close(fig)
+
+    out_dir = tmp_path / "two_panel"
+    _build_and_export(out_dir)
+    spec_path = out_dir / LAYOUT_SPEC_FILENAME
+    spec = load_layout_spec(spec_path)
+    elems = spec["elements"]
+
+    # Must have 2 independent instances for each type
+    assert len(elems["scale_bars"]) == 2
+    assert len(elems["north_arrows"]) == 2
+    assert len(elems["legends"]) == 2
+    assert len(elems["colorbars"]) == 2
+    assert len(elems["panel_titles"]) == 2
+
+    # Ensure NO cross-panel giant union bbox: left panel instances stay in left half, right panel in right half
+    sb0 = next(x for x in elems["scale_bars"] if x["panel_id"] == "panel0")
+    sb1 = next(x for x in elems["scale_bars"] if x["panel_id"] == "panel1")
+    assert sb0["bbox"][2] < 0.50
+    assert sb1["bbox"][0] > 0.50
+
+    na0 = next(x for x in elems["north_arrows"] if x["panel_id"] == "panel0")
+    na1 = next(x for x in elems["north_arrows"] if x["panel_id"] == "panel1")
+    assert na0["bbox"][2] < 0.55
+    assert na1["bbox"][0] > 0.55
+
+    lg0 = next(x for x in elems["legends"] if x["panel_id"] == "panel0")
+    lg1 = next(x for x in elems["legends"] if x["panel_id"] == "panel1")
+    assert lg0["bbox"][2] < 0.50
+    assert lg1["bbox"][0] > 0.50
+
+    cb0 = next(x for x in elems["colorbars"] if x["panel_id"] == "panel0")
+    cb1 = next(x for x in elems["colorbars"] if x["panel_id"] == "panel1")
+    assert cb0["label_text"] == "mm/yr"
+    assert cb1["label_text"] == "dB"
+
+    pt0 = next(x for x in elems["panel_titles"] if x["panel_id"] == "panel0")
+    pt1 = next(x for x in elems["panel_titles"] if x["panel_id"] == "panel1")
+    assert pt0["text"] == "形变速率"
+    assert pt1["text"] == "散射振幅"
+
+    # Now hide panel1 legend, make panel0 colorbar taller, and rename/move panel0 title
+    edited = copy.deepcopy(spec)
+    for lg in edited["elements"]["legends"]:
+        if lg["panel_id"] == "panel1":
+            lg["visible"] = False
+    for cb in edited["elements"]["colorbars"]:
+        if cb["panel_id"] == "panel0":
+            cb["bbox"] = [0.08, 0.05, 0.36, 0.14]  # height 0.09 (was 0.05)
+            cb["label_text"] = "速率 (mm/yr)"
+            cb["fontsize"] = 13.0
+    for pt in edited["elements"]["panel_titles"]:
+        if pt["panel_id"] == "panel0":
+            pt["text"] = "主区形变速率"
+            pt["fontsize"] = 15.0
+
+    override_file = tmp_path / "two_panel_override.json"
+    save_layout_spec(edited, override_file)
+    monkeypatch.setenv(LAYOUT_SPEC_ENV_VAR, str(override_file))
+
+    out_dir_2 = tmp_path / "two_panel_rerender"
+    _build_and_export(out_dir_2)
+    spec2 = load_layout_spec(out_dir_2 / LAYOUT_SPEC_FILENAME)
+    e2 = spec2["elements"]
+
+    lg0_2 = next(x for x in e2["legends"] if x["panel_id"] == "panel0")
+    lg1_2 = next(x for x in e2["legends"] if x["panel_id"] == "panel1")
+    assert lg0_2["visible"] is True
+    assert lg1_2["visible"] is False
+
+    cb0_2 = next(x for x in e2["colorbars"] if x["panel_id"] == "panel0")
+    assert abs((cb0_2["bbox"][3] - cb0_2["bbox"][1]) - 0.09) < 0.01
+    assert cb0_2["label_text"] == "速率 (mm/yr)"
+    assert cb0_2["fontsize"] == 13.0
+
+    pt0_2 = next(x for x in e2["panel_titles"] if x["panel_id"] == "panel0")
+    assert pt0_2["text"] == "主区形变速率"
+    assert pt0_2["fontsize"] == 15.0
+
+
+def test_add_clean_legend_accepts_matplotlib_artists() -> None:
+    """add_clean_legend must auto-convert Patch and Line2D Artist objects without raising ValueError."""
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
+    from gis_agent.integrations.plotting.chrome import add_clean_legend
+
+    fig, ax = plt.subplots(figsize=(5, 4), dpi=100)
+    try:
+        items = [
+            Patch(facecolor="#2f6f5e", edgecolor="#1e3a34", linewidth=0.8, label="Forest"),
+            Line2D([0], [0], color="#b52a24", linewidth=2.0, linestyle="--", label="Fault"),
+            Line2D([0], [0], color="none", marker="^", markerfacecolor="#1d4ed8", markeredgecolor="#ffffff", label="Station"),
+            ("Water", "#3b82f6"),
+            {"label": "Urban", "color": "#a05c1c", "kind": "patch"},
+        ]
+        leg = add_clean_legend(ax, items, title="Mixed Legend")
+        assert leg is not None
+        labels = [t.get_text() for t in leg.get_texts()]
+        assert labels == ["Forest", "Fault", "Station", "Water", "Urban"]
+    finally:
+        plt.close(fig)

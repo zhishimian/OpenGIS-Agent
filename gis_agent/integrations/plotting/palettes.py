@@ -98,6 +98,10 @@ SEQUENTIAL_PALETTES: dict[str, list[str]] = {
     "muted_ochre": ["#f2eadc", "#e0cca9", "#c8ab7c", "#ae8b57", "#8f6b3c", "#6e4f28", "#4d3519"],
     "sage_forest": ["#e5ece2", "#c3d5bc", "#9bbb93", "#739d6c", "#4f7e4b", "#335e32", "#1e4020"],
     "pub_dem_terrain": ["#6f9860", "#a6c576", "#e6de9c", "#d9af68", "#bc7344", "#8a4d32", "#d9d2cb"],
+    "mono_indigo": ["#f4f5fb", "#d7dcf0", "#a8b3df", "#6c7fc2", "#3b4f9a", "#1f2b5c"],
+    "mono_slate": ["#f7f8f9", "#dde2e6", "#b2bdc7", "#7c8b99", "#4b5966", "#232c33"],
+    "elevation_arcgis": ["#38a800", "#8bd100", "#ffff80", "#ffaa00", "#ad5313", "#6b2400", "#ffffff"],
+    "ocean_depth": ["#e6f7ff", "#b3e0f2", "#66bce0", "#1f8ac0", "#0b5791", "#052d54", "#02152b"],
 }
 
 _CRAMERI_DIVERGING_STOPS: dict[str, list[str]] = {
@@ -132,6 +136,9 @@ QUALITATIVE_PALETTES: dict[str, list[str]] = {
     "morandi_geo": ["#6B8E8E", "#C89B7B", "#8FA3B8", "#D4B483", "#A4849C", "#7D9B76", "#B87A7A", "#9E9A90"],
     "landcover_soft": ["#4D8C57", "#A3C585", "#DFC98A", "#C77A62", "#6CA6CD", "#8B7D7B", "#D9D9D9"],
     "pub_lulc": ["#e6c86b", "#2e7d32", "#81c784", "#4f92c3", "#d64541", "#c9b38c", "#b3d4e5"],
+    "nature_semantic": ["#0F4D92", "#8BCF8B", "#B64342", "#42949E", "#9A4D8E", "#CFCECE"],
+    "nmi_pastel": ["#484878", "#7884B4", "#B4C0E4", "#E4E4F0", "#E4CCD8", "#F0C0CC"],
+    "arcgis_pastel": ["#8DD3C7", "#FFFFB3", "#BEBADA", "#FB8072", "#80B1D3", "#FDB462", "#B3DE69", "#FCCDE5"],
 }
 
 

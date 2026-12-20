@@ -1,24 +1,481 @@
+import { useState } from "react";
 import { Palette } from "lucide-react";
 import { useStudioStore } from "../store/useStudioStore";
+import { CRS_GROUPS, CRS_PRESETS } from "../utils/crsPresets";
+import type { LayerItem, RasterClassifyMethod, VectorClassifyMethod, VectorStyleMode } from "../types/studio";
+import {
+  CONTINUOUS_RASTER_RAMPS,
+  DISCRETE_RASTER_RAMPS,
+  RAMP_CATEGORY_TABS,
+  RASTER_CLASSIFY_METHODS,
+  isDiscreteColormap,
+  type RampCategory,
+} from "../utils/rasterPalettes";
+import {
+  VECTOR_CLASSIFY_METHODS,
+  VECTOR_STYLE_MODES,
+  resolveVectorPalette,
+  resolveVectorStyleMode,
+} from "../utils/vectorSymbology";
 
 const VECTOR_SWATCHES = ["#0f766e", "#1d4ed8", "#dc2626", "#b45309", "#334155", "#7c3aed"];
 
-const VECTOR_RAMPS: Array<{ id: string; label: string; colors: string[] }> = [
-  { id: "nordic_snow", label: "冷雪蓝阶", colors: ["#eff6fb", "#b3d7ec", "#63a3cf", "#2f6b9f", "#143d63"] },
-  { id: "slate_teal", label: "青灰科研", colors: ["#edf4f4", "#a8d0cf", "#5ea4a5", "#277174", "#114348"] },
-  { id: "carto_oryel", label: "暖橙密度", colors: ["#f6d2a9", "#f4b48f", "#ec8873", "#d35c69", "#a83c5d"] },
-  { id: "blues", label: "经典深蓝", colors: ["#eff6ff", "#93c5fd", "#3b82f6", "#1d4ed8", "#1e3a8a"] },
+const CATEGORY_GROUP_META: Array<{ id: Exclude<RampCategory, "qualitative">; label: string }> = [
+  { id: "sequential", label: "顺序渐变" },
+  { id: "diverging", label: "两极发散" },
+  { id: "value", label: "明暗色阶" },
+  { id: "terrain", label: "地形水深" },
 ];
 
-const RASTER_RAMPS: Array<{ id: string; label: string; css: string }> = [
-  { id: "pub_dem_terrain", label: "地形高程", css: "linear-gradient(90deg,#4b8f53,#d9ca82,#b8783e,#6d3a24,#f0eded)" },
-  { id: "nordic_snow", label: "冷雪蓝阶", css: "linear-gradient(90deg,#eff6fb,#9ccae5,#3d82b8,#194873)" },
-  { id: "slate_teal", label: "青灰科研", css: "linear-gradient(90deg,#edf4f4,#90c3c2,#2b7b7d,#114348)" },
-  { id: "carto_oryel", label: "暖橙流强", css: "linear-gradient(90deg,#f6d2a9,#f19c7c,#dd686c,#a83c5d)" },
-  { id: "terrain", label: "Terrain", css: "linear-gradient(90deg,#333399,#009966,#cccc66,#996633,#ffffff)" },
-  { id: "viridis", label: "Viridis", css: "linear-gradient(90deg,#440154,#31688e,#35b779,#fde725)" },
-  { id: "RdYlBu", label: "RdYlBu", css: "linear-gradient(90deg,#a50026,#fdae61,#ffffbf,#abd9e9,#313695)" },
-];
+function PalettePicker({
+  activeId,
+  initialTab = "all",
+  allowQualitative = true,
+  onPick,
+}: {
+  activeId: string;
+  initialTab?: "all" | RampCategory;
+  allowQualitative?: boolean;
+  onPick: (id: string) => void;
+}) {
+  const [catTab, setCatTab] = useState<"all" | RampCategory>(initialTab);
+  const tabs = allowQualitative ? RAMP_CATEGORY_TABS : RAMP_CATEGORY_TABS.filter((t) => t.id !== "qualitative");
+  const continuousGroups = CATEGORY_GROUP_META.filter((g) => catTab === "all" || catTab === g.id)
+    .map((g) => ({
+      ...g,
+      ramps: CONTINUOUS_RASTER_RAMPS.filter((r) => r.category === g.id),
+    }))
+    .filter((g) => g.ramps.length > 0);
+  const showQualitative = allowQualitative && (catTab === "all" || catTab === "qualitative");
+
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap gap-1">
+        {tabs.map((tab) => {
+          const active = catTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setCatTab(tab.id)}
+              className={`px-2 py-0.5 rounded text-[11px] border cursor-pointer transition-colors ${
+                active
+                  ? "bg-[#0f766e] border-[#0f766e] text-white font-medium"
+                  : "bg-white border-[#d8e0dc] text-[#4b5b63] hover:bg-[#f2f6f5]"
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="max-h-60 overflow-y-auto space-y-3 pr-0.5">
+        {continuousGroups.map((group) => (
+          <div key={group.id} className="space-y-1">
+            <div className="text-[11px] font-medium text-[#6c7b82]">{group.label}</div>
+            <div className="space-y-1">
+              {group.ramps.map((r) => {
+                const active = activeId === r.id;
+                return (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onClick={() => onPick(r.id)}
+                    className={`w-full flex items-center gap-2 p-1.5 rounded border cursor-pointer ${
+                      active ? "bg-[#eaf5f3] border-[#99d5cd]" : "border-transparent hover:bg-[#f8faf9]"
+                    }`}
+                  >
+                    <div className="flex-1 h-3 rounded-[2px] border border-[#cbd5d0]" style={{ background: r.css }} />
+                    <span className="w-24 text-left text-[11px] text-[#172126] truncate">{r.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+
+        {showQualitative && (
+          <div className="space-y-1">
+            <div className="text-[11px] font-medium text-[#6c7b82]">离散 / 分类色带</div>
+            <div className="space-y-1">
+              {DISCRETE_RASTER_RAMPS.map((r) => {
+                const active = activeId === r.id;
+                return (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onClick={() => onPick(r.id)}
+                    className={`w-full flex items-center gap-2 p-1.5 rounded border cursor-pointer ${
+                      active ? "bg-[#eaf5f3] border-[#99d5cd]" : "border-transparent hover:bg-[#f8faf9]"
+                    }`}
+                  >
+                    <div className="flex-1 h-3 rounded-[2px] flex overflow-hidden border border-[#cbd5d0]">
+                      {r.colors.map((c, i) => (
+                        <span key={i} className="flex-1 h-full" style={{ background: c }} />
+                      ))}
+                    </div>
+                    <span className="w-24 text-left text-[11px] text-[#172126] truncate">{r.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function VectorSymbologySection({
+  layer,
+  onSetColor,
+  onUpdateVectorStyle,
+  onSetVectorColormap,
+  onToggleExport,
+}: {
+  layer: Pick<
+    LayerItem,
+    | "id"
+    | "color"
+    | "fields"
+    | "geometryType"
+    | "styleField"
+    | "palette"
+    | "vectorStyleMode"
+    | "vectorClassifyMethod"
+    | "vectorNumClasses"
+    | "vectorCategories"
+    | "vectorRange"
+    | "vectorColormap"
+    | "useStyleForExport"
+  >;
+  onSetColor: (id: string, color: string) => void;
+  onUpdateVectorStyle: (
+    id: string,
+    patch: {
+      mode?: VectorStyleMode;
+      field?: string | null;
+      classifyMethod?: VectorClassifyMethod;
+      numClasses?: number;
+      colormap?: string;
+    }
+  ) => void | Promise<void>;
+  onSetVectorColormap: (id: string, colormap: string) => void;
+  onToggleExport: (id: string, enabled: boolean) => void;
+}) {
+  const mode = resolveVectorStyleMode(layer);
+  const gtype = (layer.geometryType || "").toLowerCase();
+  const isPointOrLine = gtype.includes("point") || gtype.includes("line");
+  const availableModes = VECTOR_STYLE_MODES.filter((m) => !m.pointLineOnly || isPointOrLine || mode === "proportional");
+  const effMethod: VectorClassifyMethod = layer.vectorClassifyMethod ?? "jenks";
+  const effClasses = layer.vectorNumClasses ?? 5;
+  const activeColormap = layer.vectorColormap || (mode === "unique" ? "pub_lulc" : "nordic_snow");
+  const previewPalette = resolveVectorPalette(layer);
+
+  return (
+    <>
+      <div className="space-y-1.5">
+        <label className="block text-[11px] font-medium text-[#4b5b63]">渲染方式</label>
+        <select
+          aria-label="矢量渲染方式"
+          value={mode}
+          onChange={(e) => {
+            const nextMode = e.target.value as VectorStyleMode;
+            const nextField = nextMode === "single" ? null : layer.styleField || layer.fields[0] || null;
+            void onUpdateVectorStyle(layer.id, { mode: nextMode, field: nextField });
+          }}
+          className="w-full h-7 px-2 rounded border border-[#d8e0dc] bg-white text-xs"
+        >
+          {availableModes.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.label}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {mode !== "single" && (
+        <div className="space-y-1.5">
+          <label className="block text-[11px] font-medium text-[#4b5b63]">符号字段</label>
+          <select
+            aria-label="符号字段"
+            value={layer.styleField || ""}
+            onChange={(e) => void onUpdateVectorStyle(layer.id, { mode, field: e.target.value || null })}
+            className="w-full h-7 px-2 rounded border border-[#d8e0dc] bg-white text-xs"
+          >
+            <option value="">请选择字段…</option>
+            {layer.fields.slice(0, 32).map((f) => (
+              <option key={f} value={f}>
+                {f}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      {(mode === "single" || mode === "proportional") && (
+        <div className="space-y-1.5">
+          <div className="text-[11px] text-[#4b5b63]">基础色</div>
+          <div className="flex items-center gap-2">
+            {VECTOR_SWATCHES.map((hex) => (
+              <button
+                key={hex}
+                type="button"
+                onClick={() => onSetColor(layer.id, hex)}
+                className={`w-6 h-6 rounded-[3px] border-2 cursor-pointer ${
+                  layer.color === hex ? "border-[#172126] scale-105" : "border-white shadow-xs"
+                }`}
+                style={{ background: hex }}
+                title={hex}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {mode === "proportional" && layer.vectorRange && (
+        <div className="p-2 rounded bg-[#f8faf9] border border-[#e7ece9] text-[11px] text-[#4b5b63] space-y-0.5 tabular">
+          <div>
+            数值范围：{layer.vectorRange[0].toFixed(2)} ~ {layer.vectorRange[1].toFixed(2)}
+          </div>
+          <div className="text-[10px] text-[#6c7b82]">
+            {gtype.includes("line") ? "线宽线性映射：1px ~ 8px" : "圆点半径线性映射：3px ~ 18px"}
+          </div>
+        </div>
+      )}
+
+      {mode === "graduated" && (
+        <>
+          <div className="grid grid-cols-[1fr_68px] gap-2">
+            <div className="space-y-1">
+              <label className="block text-[11px] font-medium text-[#4b5b63]">分类方法</label>
+              <select
+                aria-label="分类方法"
+                value={effMethod}
+                onChange={(e) =>
+                  void onUpdateVectorStyle(layer.id, { classifyMethod: e.target.value as VectorClassifyMethod })
+                }
+                className="w-full h-7 px-1.5 rounded border border-[#d8e0dc] bg-white text-xs"
+              >
+                {VECTOR_CLASSIFY_METHODS.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label className="block text-[11px] font-medium text-[#4b5b63]">分级数</label>
+              <select
+                aria-label="分级数"
+                value={effClasses}
+                onChange={(e) => void onUpdateVectorStyle(layer.id, { numClasses: Number(e.target.value) })}
+                className="w-full h-7 px-1.5 rounded border border-[#d8e0dc] bg-white text-xs tabular"
+              >
+                {[3, 4, 5, 6, 7, 8, 9, 10].map((n) => (
+                  <option key={n} value={n}>
+                    {n} 级
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <PalettePicker
+            key="vector-graduated-picker"
+            activeId={activeColormap}
+            initialTab="all"
+            allowQualitative={true}
+            onPick={(id) => onSetVectorColormap(layer.id, id)}
+          />
+        </>
+      )}
+
+      {mode === "unique" && (
+        <>
+          <PalettePicker
+            key="vector-unique-picker"
+            activeId={activeColormap}
+            initialTab="qualitative"
+            allowQualitative={true}
+            onPick={(id) => onSetVectorColormap(layer.id, id)}
+          />
+          {layer.vectorCategories && layer.vectorCategories.length > 0 && (
+            <div className="space-y-1 pt-1 border-t border-[#e7ece9]">
+              <div className="text-[11px] font-medium text-[#6c7b82]">
+                类目预览（{layer.vectorCategories.length} 项）
+              </div>
+              <div className="max-h-36 overflow-y-auto space-y-1">
+                {layer.vectorCategories.slice(0, 12).map((cat, idx) => (
+                  <div key={cat} className="flex items-center gap-2 text-[11px] text-[#172126]">
+                    <span
+                      className="w-3 h-3 rounded-[2px] border border-[#cbd5d0] shrink-0"
+                      style={{ background: previewPalette[idx % previewPalette.length] }}
+                    />
+                    <span className="truncate">{cat}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {mode === "continuous" && (
+        <>
+          <PalettePicker
+            key="vector-continuous-picker"
+            activeId={activeColormap}
+            initialTab="all"
+            allowQualitative={false}
+            onPick={(id) => onSetVectorColormap(layer.id, id)}
+          />
+          {layer.vectorRange && (
+            <div className="text-[10px] text-[#6c7b82] tabular">
+              平滑映射范围：{layer.vectorRange[0].toFixed(2)} ~ {layer.vectorRange[1].toFixed(2)}
+            </div>
+          )}
+        </>
+      )}
+
+      <label className="flex items-start gap-2 p-2 rounded border border-[#e7ece9] bg-[#f8faf9] cursor-pointer">
+        <input
+          type="checkbox"
+          checked={Boolean(layer.useStyleForExport)}
+          onChange={(e) => onToggleExport(layer.id, e.target.checked)}
+          className="mt-0.5 accent-[#0f766e]"
+        />
+        <span className="space-y-0.5">
+          <span className="block text-[11px] font-medium text-[#172126]">出图时使用此符号配色</span>
+          <span className="block text-[10px] leading-snug text-[#6c7b82]">
+            开启后，AI 生成专题图时将优先按此字段、分类方法与色带配色
+          </span>
+        </span>
+      </label>
+    </>
+  );
+}
+
+export function RasterSymbologySection({
+  layer,
+  onUpdateStyle,
+  onToggleExport,
+}: {
+  layer: {
+    id: string;
+    band: number;
+    bandCount: number;
+    colormap: string;
+    classifyMethod?: RasterClassifyMethod;
+    numClasses?: number;
+    useColormapForExport?: boolean;
+  };
+  onUpdateStyle: (
+    id: string,
+    band: number,
+    colormap: string,
+    classifyMethod?: RasterClassifyMethod,
+    numClasses?: number
+  ) => void;
+  onToggleExport: (id: string, enabled: boolean) => void;
+}) {
+  const isQual = isDiscreteColormap(layer.colormap);
+  const effMethod: RasterClassifyMethod = layer.classifyMethod ?? (isQual ? "unique" : "continuous");
+  const effClasses = layer.numClasses ?? 5;
+  const showClassCount = !["continuous", "unique"].includes(effMethod);
+
+  return (
+    <>
+      <div className="space-y-1.5">
+        <label className="block text-[11px] font-medium text-[#4b5b63]">波段</label>
+        <select
+          value={layer.band}
+          onChange={(e) => onUpdateStyle(layer.id, Number(e.target.value), layer.colormap, effMethod, effClasses)}
+          className="w-full h-7 px-2 rounded border border-[#d8e0dc] bg-white text-xs"
+        >
+          {layer.bandCount >= 3 && <option value={0}>RGB 合成</option>}
+          {Array.from({ length: layer.bandCount }, (_, i) => i + 1).map((b) => (
+            <option key={b} value={b}>
+              波段 {b}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {/* ArcGIS-style classification controls */}
+      <div className="grid grid-cols-[1fr_68px] gap-2">
+        <div className="space-y-1">
+          <label className="block text-[11px] font-medium text-[#4b5b63]">分类方式</label>
+          <select
+            aria-label="分类方式"
+            value={effMethod}
+            onChange={(e) =>
+              onUpdateStyle(layer.id, layer.band, layer.colormap, e.target.value as RasterClassifyMethod, effClasses)
+            }
+            className="w-full h-7 px-1.5 rounded border border-[#d8e0dc] bg-white text-xs"
+          >
+            {RASTER_CLASSIFY_METHODS.map((m) => (
+              <option key={m.id} value={m.id} disabled={isQual && m.id === "continuous"}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="space-y-1">
+          <label className="block text-[11px] font-medium text-[#4b5b63]">分级数</label>
+          <select
+            aria-label="分级数"
+            disabled={!showClassCount}
+            value={effClasses}
+            onChange={(e) =>
+              onUpdateStyle(layer.id, layer.band, layer.colormap, effMethod, Number(e.target.value))
+            }
+            className="w-full h-7 px-1.5 rounded border border-[#d8e0dc] bg-white text-xs disabled:opacity-45 tabular"
+          >
+            {[3, 4, 5, 6, 7, 8, 9, 10].map((n) => (
+              <option key={n} value={n}>
+                {n} 级
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      <PalettePicker
+        activeId={layer.colormap}
+        initialTab="all"
+        allowQualitative={true}
+        onPick={(id) => {
+          const pickedIsQual = isDiscreteColormap(id);
+          const nextMethod: RasterClassifyMethod = pickedIsQual
+            ? effMethod === "continuous"
+              ? "unique"
+              : effMethod
+            : isQual
+              ? "continuous"
+              : effMethod;
+          onUpdateStyle(layer.id, layer.band, id, nextMethod, effClasses);
+        }}
+      />
+
+      <label className="flex items-start gap-2 p-2 rounded border border-[#e7ece9] bg-[#f8faf9] cursor-pointer">
+        <input
+          type="checkbox"
+          checked={Boolean(layer.useColormapForExport)}
+          onChange={(e) => onToggleExport(layer.id, e.target.checked)}
+          className="mt-0.5 accent-[#0f766e]"
+        />
+        <span className="space-y-0.5">
+          <span className="block text-[11px] font-medium text-[#172126]">出图时使用此色带</span>
+          <span className="block text-[10px] leading-snug text-[#6c7b82]">
+            开启后，AI 生成专题图时将优先按此色带与分类方式配色；关闭则由 AI 自动配色
+          </span>
+        </span>
+      </label>
+    </>
+  );
+}
 
 export function SymbologyPane() {
   const {
@@ -27,11 +484,20 @@ export function SymbologyPane() {
     selectedLayerPaths,
     setLayerOpacity,
     setLayerColor,
-    setVectorPalette,
-    styleVectorLayerByField,
+    updateVectorStyle,
+    setVectorColormap,
+    setLayerUseStyleForExport,
     updateRasterStyle,
+    setLayerUseColormapForExport,
     toggleLayerSelectedForContext,
+    insertLayerMentionToChat,
+    reprojectLayerToFile,
+    activeCrs,
+    setToast,
   } = useStudioStore();
+  const [reprojOpen, setReprojOpen] = useState(false);
+  const [reprojTarget, setReprojTarget] = useState(activeCrs || "EPSG:4326");
+  const [reprojBusy, setReprojBusy] = useState(false);
 
   const layer = layers.find((l) => l.id === activeLayerId) ?? layers[0] ?? null;
 
@@ -53,11 +519,28 @@ export function SymbologyPane() {
           <div className="font-semibold text-[#172126] truncate">{layer.name}</div>
           <div className="text-[11px] text-[#849299]">
             {layer.kind === "raster" ? `${layer.bandCount} 波段栅格` : `${layer.geometryType || "矢量"} · ${layer.totalFeatures ?? "?"} 要素`}
+            {layer.crs ? ` · ${layer.crs}` : ""}
           </div>
+          <button
+            type="button"
+            onClick={() => {
+              setReprojTarget(activeCrs || "EPSG:4326");
+              setReprojOpen((v) => !v);
+            }}
+            className="mt-1 text-[10px] text-[#0f766e] hover:underline cursor-pointer"
+          >
+            重投影另存为…
+          </button>
         </div>
         <button
-          onClick={() => toggleLayerSelectedForContext(layer.path)}
-          className={`px-2 py-1 rounded text-[11px] border shrink-0 ${
+          onClick={() => {
+            if (attached) {
+              toggleLayerSelectedForContext(layer.path);
+            } else {
+              insertLayerMentionToChat(layer.path, layer.name);
+            }
+          }}
+          className={`px-2 py-1 rounded text-[11px] border shrink-0 cursor-pointer ${
             attached
               ? "bg-[#eaf5f3] border-[#99d5cd] text-[#0f766e] font-medium"
               : "border-[#d8e0dc] text-[#4b5b63] hover:bg-[#f8faf9]"
@@ -66,6 +549,63 @@ export function SymbologyPane() {
           {attached ? "已引用" : "引用到对话"}
         </button>
       </div>
+
+      {reprojOpen && (
+        <div className="p-2 rounded border border-[#d8e0dc] bg-[#f8faf9] space-y-1.5 text-[11px]">
+          <div className="font-medium text-[#172126]">重投影另存为新文件</div>
+          <select
+            aria-label="重投影目标坐标系"
+            value={CRS_PRESETS.some((p) => p.value === reprojTarget) ? reprojTarget : "custom"}
+            onChange={(e) => {
+              if (e.target.value !== "custom") setReprojTarget(e.target.value);
+            }}
+            className="w-full h-7 px-1.5 rounded border border-[#d8e0dc] bg-white"
+          >
+            {CRS_GROUPS.map((grp) => (
+              <optgroup key={grp.id} label={grp.label}>
+                {CRS_PRESETS.filter((p) => p.group === grp.id).map((p) => (
+                  <option key={p.id} value={p.value}>
+                    {p.label}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+          <input
+            value={reprojTarget}
+            onChange={(e) => setReprojTarget(e.target.value)}
+            placeholder="EPSG:3857 或 +proj=..."
+            className="w-full h-7 px-2 rounded border border-[#d8e0dc] bg-white font-mono text-[10px]"
+          />
+          <div className="flex justify-end gap-1.5">
+            <button
+              type="button"
+              onClick={() => setReprojOpen(false)}
+              className="px-2 py-0.5 rounded border border-[#d8e0dc] bg-white cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={reprojBusy || !reprojTarget.trim()}
+              onClick={async () => {
+                setReprojBusy(true);
+                try {
+                  await reprojectLayerToFile(layer.path, reprojTarget.trim());
+                  setReprojOpen(false);
+                } catch (err: any) {
+                  setToast(err?.message || "重投影失败");
+                } finally {
+                  setReprojBusy(false);
+                }
+              }}
+              className="px-2.5 py-0.5 rounded bg-[#0f766e] text-white disabled:opacity-50 cursor-pointer"
+            >
+              {reprojBusy ? "处理中…" : "确认另存"}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Opacity */}
       <div className="space-y-1.5">
@@ -85,104 +625,21 @@ export function SymbologyPane() {
       </div>
 
       {layer.kind === "vector" && (
-        <>
-          <div className="space-y-1.5">
-            <label className="block text-[11px] font-medium text-[#4b5b63]">渲染方式</label>
-            <select
-              value={layer.styleField || ""}
-              onChange={(e) => void styleVectorLayerByField(layer.id, e.target.value || null)}
-              className="w-full h-7 px-2 rounded border border-[#d8e0dc] bg-white text-xs"
-            >
-              <option value="">单色符号</option>
-              {layer.fields.slice(0, 16).map((f) => (
-                <option key={f} value={f}>按 {f} 分级</option>
-              ))}
-            </select>
-          </div>
-
-          {!layer.styleField ? (
-            <div className="space-y-1.5">
-              <div className="text-[11px] text-[#4b5b63]">基础色</div>
-              <div className="flex items-center gap-2">
-                {VECTOR_SWATCHES.map((hex) => (
-                  <button
-                    key={hex}
-                    onClick={() => setLayerColor(layer.id, hex)}
-                    className={`w-6 h-6 rounded-[3px] border-2 ${
-                      layer.color === hex ? "border-[#172126] scale-105" : "border-white shadow-xs"
-                    }`}
-                    style={{ background: hex }}
-                    title={hex}
-                  />
-                ))}
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-1.5">
-              <div className="text-[11px] text-[#4b5b63]">分级色带</div>
-              <div className="space-y-1">
-                {VECTOR_RAMPS.map((r) => {
-                  const active = layer.palette.join(",") === r.colors.join(",");
-                  return (
-                    <button
-                      key={r.id}
-                      onClick={() => setVectorPalette(layer.id, r.colors)}
-                      className={`w-full flex items-center gap-2 p-1.5 rounded border ${
-                        active ? "bg-[#eaf5f3] border-[#99d5cd]" : "border-transparent hover:bg-[#f8faf9]"
-                      }`}
-                    >
-                      <div className="flex-1 h-3 rounded-[2px] flex overflow-hidden border border-[#cbd5d0]">
-                        {r.colors.map((c, i) => (
-                          <span key={i} className="flex-1 h-full" style={{ background: c }} />
-                        ))}
-                      </div>
-                      <span className="w-16 text-left text-[11px] text-[#172126]">{r.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </>
+        <VectorSymbologySection
+          layer={layer}
+          onSetColor={setLayerColor}
+          onUpdateVectorStyle={updateVectorStyle}
+          onSetVectorColormap={setVectorColormap}
+          onToggleExport={setLayerUseStyleForExport}
+        />
       )}
 
       {layer.kind === "raster" && (
-        <>
-          <div className="space-y-1.5">
-            <label className="block text-[11px] font-medium text-[#4b5b63]">波段</label>
-            <select
-              value={layer.band}
-              onChange={(e) => updateRasterStyle(layer.id, Number(e.target.value), layer.colormap)}
-              className="w-full h-7 px-2 rounded border border-[#d8e0dc] bg-white text-xs"
-            >
-              {layer.bandCount >= 3 && <option value={0}>RGB 合成</option>}
-              {Array.from({ length: layer.bandCount }, (_, i) => i + 1).map((b) => (
-                <option key={b} value={b}>波段 {b}</option>
-              ))}
-            </select>
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="text-[11px] font-medium text-[#4b5b63]">科学色带</div>
-            <div className="space-y-1">
-              {RASTER_RAMPS.map((r) => {
-                const active = layer.colormap === r.id;
-                return (
-                  <button
-                    key={r.id}
-                    onClick={() => updateRasterStyle(layer.id, layer.band, r.id)}
-                    className={`w-full flex items-center gap-2 p-1.5 rounded border ${
-                      active ? "bg-[#eaf5f3] border-[#99d5cd]" : "border-transparent hover:bg-[#f8faf9]"
-                    }`}
-                  >
-                    <div className="flex-1 h-3 rounded-[2px] border border-[#cbd5d0]" style={{ background: r.css }} />
-                    <span className="w-16 text-left text-[11px] text-[#172126]">{r.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </>
+        <RasterSymbologySection
+          layer={layer}
+          onUpdateStyle={updateRasterStyle}
+          onToggleExport={setLayerUseColormapForExport}
+        />
       )}
     </div>
   );

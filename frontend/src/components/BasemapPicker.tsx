@@ -5,7 +5,14 @@ import { useStudioStore } from "../store/useStudioStore";
 import { BASEMAP_GROUPS, BASEMAP_OPTIONS, type BasemapKind } from "../types/studio";
 
 export function BasemapPicker() {
-  const { basemap, basemapLabels, setBasemap, setBasemapLabels } = useStudioStore();
+  const {
+    basemap,
+    basemapLabels,
+    globeEnabled,
+    setBasemap,
+    setBasemapLabels,
+    setGlobeEnabled,
+  } = useStudioStore();
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<{ top: number; left: number; maxHeight: number } | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -95,12 +102,23 @@ export function BasemapPicker() {
             {label}
           </label>)}
         </fieldset>)}
-        <div className="mt-2 border-t border-slate-200 pt-2">
+        <div className="mt-2 border-t border-slate-200 pt-2 space-y-1">
           <label className="flex cursor-pointer items-center gap-2 px-2 py-1">
             <input type="checkbox" checked={basemapLabels} onChange={(e) => void setBasemapLabels(e.target.checked)} />
             显示底图注记
           </label>
           <p className="px-2 text-xs text-slate-500">对 CARTO、Esri 和天地图生效</p>
+          <label className="flex cursor-pointer items-center gap-2 px-2 py-1">
+            <input
+              type="checkbox"
+              checked={globeEnabled}
+              onChange={(e) => setGlobeEnabled(e.target.checked)}
+            />
+            3D 地球视图（Globe）
+          </label>
+          {basemap === "offline" && globeEnabled && (
+            <p className="px-2 text-xs text-slate-500">离线空白底图下仍可旋转球面，切换在线底图浏览全球底图</p>
+          )}
         </div>
       </div>,
       document.body

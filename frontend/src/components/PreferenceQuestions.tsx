@@ -2,7 +2,8 @@ import { BASEMAP_GROUPS, type StudioPreferences } from "../types/studio";
 
 export const initialPreferences: StudioPreferences = {
   north_style: "compass_star", scale_style: "cartographic", label_language: "随任务",
-  basemap: "offline", basemap_labels: true, hillshade_overlay: false, execution_policy: "auto",
+  basemap: "offline", basemap_labels: true, hillshade_overlay: false,
+  show_title: true, show_graticule: true, execution_policy: "auto",
   carto_api_key: "", tianditu_token: "",
 };
 
@@ -16,8 +17,16 @@ function Choices<T extends string>({ question, options, current, select, symbol 
     <div className="flex flex-wrap gap-2">{options.map(([id, label]) =>
       <label key={id} className={`relative cursor-pointer rounded-lg border px-3 py-2 text-center text-sm has-[:focus-visible]:ring-2 ${current === id ? "bg-sky-50 border-sky-600 text-sky-800" : "border-slate-200 text-slate-700"} ${symbol ? "flex-1" : ""}`}>
         <input type="radio" className="sr-only" name={question} checked={current === id} onChange={() => select(id)} />
-        {symbol === "north" && <span aria-hidden className="symbol-sample" data-north={id}><i className="north-shape" /></span>}
-        {symbol === "scale" && <span aria-hidden className="symbol-sample" data-scale={id}><i className="scale-shape">10 km</i></span>}
+        {symbol === "north" && (
+          <span aria-hidden className="symbol-sample" data-north={id}>
+            {id === "none" ? <span className="text-xs text-slate-400">—</span> : <i className="north-shape" />}
+          </span>
+        )}
+        {symbol === "scale" && (
+          <span aria-hidden className="symbol-sample" data-scale={id}>
+            {id === "none" ? <span className="text-xs text-slate-400">—</span> : <i className="scale-shape">10 km</i>}
+          </span>
+        )}
         {label}
       </label>
     )}</div>
@@ -32,11 +41,25 @@ export function PreferenceQuestions({ step, value, onChange }: {
     return <Choices question={question} options={options} current={value[key]} symbol={symbol}
       select={v => onChange({ ...value, [key]: v })} />;
   }
+  const showTitle = value.show_title !== false;
+  const showGraticule = value.show_graticule !== false;
   return <div className="space-y-5 p-5">
     {step === 1 ? <>
-      {field("north_style", "喜欢哪一种指北针？", [["compass_star", "罗盘星"], ["sleek_needle", "细针"], ["chevron", "人字箭头"], ["line_arrow", "线形箭头"]], "north")}
-      {field("scale_style", "比例尺用哪种画法？", [["cartographic", "单排分段"], ["double_box", "双排方格"], ["ticked", "线式刻度"]], "scale")}
+      {field("north_style", "喜欢哪一种指北针？", [["compass_star", "罗盘星"], ["sleek_needle", "细针"], ["chevron", "人字箭头"], ["line_arrow", "线形箭头"], ["none", "无"]], "north")}
+      {field("scale_style", "比例尺用哪种画法？", [["cartographic", "单排分段"], ["double_box", "双排方格"], ["ticked", "线式刻度"], ["none", "无"]], "scale")}
       {field("label_language", "成图的标题和标注用什么语言？", [["随任务", "随任务"], ["中文", "中文"], ["英文", "英文"], ["中英双语", "中英双语"]])}
+      <Choices
+        question="成图是否包含图题？"
+        options={[["show", "显示图题"], ["hide", "无图题（科研论文图）"]] as const}
+        current={showTitle ? "show" : "hide"}
+        select={(v) => onChange({ ...value, show_title: v === "show" })}
+      />
+      <Choices
+        question="是否绘制经纬网？"
+        options={[["show", "显示经纬网"], ["hide", "不显示"]] as const}
+        current={showGraticule ? "show" : "hide"}
+        select={(v) => onChange({ ...value, show_graticule: v === "show" })}
+      />
     </> : <>
       <fieldset>
         <legend className="mb-2 text-sm font-semibold text-slate-800">打开地图时使用哪种底图？</legend>

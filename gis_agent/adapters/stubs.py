@@ -33,7 +33,9 @@ class WorkspaceContext:
     figure_annotations: tuple[dict[str, Any], ...] = ()
     execution_policy: ExecutionPolicy = "auto"
 
-    cartography_preferences: dict[str, str] | None = None
+    cartography_preferences: dict[str, Any] | None = None
+    layer_colormaps: tuple[dict[str, Any], ...] = ()
+    layer_styles: tuple[dict[str, Any], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {}
@@ -59,4 +61,8 @@ class WorkspaceContext:
             payload["execution_policy"] = self.execution_policy
         if self.cartography_preferences:
             payload["cartography_preferences"] = self.cartography_preferences
+        if self.layer_colormaps:
+            payload["layer_colormaps"] = list(self.layer_colormaps)
+        if self.layer_styles:
+            payload["layer_styles"] = list(self.layer_styles)
         return payload

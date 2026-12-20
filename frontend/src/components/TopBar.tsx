@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FolderOpen, Plus, Settings } from "lucide-react";
+import { FolderOpen, PanelLeft, PanelRight, Plus, Settings } from "lucide-react";
 import { api } from "../api/client";
 import { useStudioStore } from "../store/useStudioStore";
 
@@ -17,6 +17,10 @@ export function TopBar({
     activeSessionId,
     usage,
     env,
+    leftPaneOpen,
+    rightPaneOpen,
+    setLeftPaneOpen,
+    setRightPaneOpen,
     switchProject,
     selectSession,
     createNewSession,
@@ -117,6 +121,27 @@ export function TopBar({
         >
           ¥{usage.estimated_cny.toFixed(2)}
         </span>
+
+        <button
+          className={`icon-btn ${leftPaneOpen ? "!text-[#181817] !bg-[#f0efea]" : "!text-[#8a8880]"}`}
+          aria-pressed={leftPaneOpen}
+          aria-label={leftPaneOpen ? "收起图层栏" : "展开图层栏"}
+          title={leftPaneOpen ? "收起图层栏" : "展开图层栏"}
+          onClick={() => setLeftPaneOpen(!leftPaneOpen)}
+        >
+          <PanelLeft size={14} />
+        </button>
+
+        <button
+          className={`icon-btn ${rightPaneOpen ? "!text-[#181817] !bg-[#f0efea]" : "!text-[#8a8880]"}`}
+          aria-pressed={rightPaneOpen}
+          aria-label={rightPaneOpen ? "收起对话栏" : "展开对话栏"}
+          title={rightPaneOpen ? "收起对话栏" : "展开对话栏"}
+          onClick={() => setRightPaneOpen(!rightPaneOpen)}
+        >
+          <PanelRight size={14} />
+          {!rightPaneOpen && <span className="hidden sm:inline">对话</span>}
+        </button>
 
         <button
           className="icon-btn"

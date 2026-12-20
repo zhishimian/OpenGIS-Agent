@@ -23,7 +23,6 @@ from gis_agent.integrations.plotting.chrome import (
 from gis_agent.integrations.plotting.layout_spec import (
     _bbox_diff_gt,
     _get_figure_meta,
-    _reposition_gid_group,
     load_active_layout_spec,
 )
 from gis_agent.integrations.plotting.palettes import GEO_COLORS
@@ -37,7 +36,13 @@ def _apply_recipe_layout_spec(
     ax_legend: Axes | None = None,
     ax_cbar: Axes | None = None,
 ) -> None:
-    """若 `OPENGIS_LAYOUT_SPEC` 生效，则按 spec 覆盖骨架面板与图例槽位的位置/可见性及标题元信息。"""
+    """记录面板 ID 映射；若 `OPENGIS_LAYOUT_SPEC` 生效，则按 spec 覆盖骨架面板与图例/色条槽位的位置/可见性及标题元信息。"""
+    meta = _get_figure_meta(fig)
+    panel_axis_ids = meta.setdefault("panel_axis_ids", {})
+    for name, ax in panel_axes.items():
+        if name != "legend":
+            panel_axis_ids[id(ax)] = name
+
     spec = load_active_layout_spec()
     if spec is None:
         return
@@ -67,9 +72,11 @@ def _apply_recipe_layout_spec(
             cur = ax.get_position()
             cur_norm = [round(float(cur.x0), 4), round(float(cur.y0), 4), round(float(cur.x1), 4), round(float(cur.y1), 4)]
             if _bbox_diff_gt(cur_norm, pb):
+                ax.set_axes_locator(None)
                 ax.set_position([float(pb[0]), float(pb[1]), max(float(pb[2]) - float(pb[0]), 0.01), max(float(pb[3]) - float(pb[1]), 0.01)])
 
-    l_spec = elems.get("legend") or {}
+    legends_arr = elems.get("legends") or []
+    l_spec = legends_arr[0] if len(legends_arr) == 1 else (elems.get("legend") or {})
     target_leg_ax = ax_legend if ax_legend is not None else panel_axes.get("legend")
     if target_leg_ax is not None and l_spec:
         if "visible" in l_spec:
@@ -79,7 +86,23 @@ def _apply_recipe_layout_spec(
             cur = target_leg_ax.get_position()
             cur_norm = [round(float(cur.x0), 4), round(float(cur.y0), 4), round(float(cur.x1), 4), round(float(cur.y1), 4)]
             if _bbox_diff_gt(cur_norm, lb):
+                target_leg_ax.set_axes_locator(None)
                 target_leg_ax.set_position([float(lb[0]), float(lb[1]), max(float(lb[2]) - float(lb[0]), 0.01), max(float(lb[3]) - float(lb[1]), 0.01)])
+
+    if ax_cbar is not None:
+        meta["has_cbar_ax"] = True
+        colorbars_arr = elems.get("colorbars") or []
+        if len(colorbars_arr) == 1:
+            cb_spec = colorbars_arr[0]
+            if "visible" in cb_spec:
+                ax_cbar.set_visible(bool(cb_spec["visible"]))
+            cbb = cb_spec.get("bbox")
+            if cbb and len(cbb) == 4:
+                cur = ax_cbar.get_position()
+                cur_norm = [round(float(cur.x0), 4), round(float(cur.y0), 4), round(float(cur.x1), 4), round(float(cur.y1), 4)]
+                if _bbox_diff_gt(cur_norm, cbb):
+                    ax_cbar.set_axes_locator(None)
+                    ax_cbar.set_position([float(cbb[0]), float(cbb[1]), max(float(cbb[2]) - float(cbb[0]), 0.008), max(float(cbb[3]) - float(cbb[1]), 0.008)])
 
     t_spec = elems.get("title") or {}
     if t_spec and t_spec.get("text"):
@@ -94,13 +117,10 @@ def _apply_recipe_layout_spec(
         sup.set_visible(t_vis)
         sup.set_gid("figure_title")
 
-    meta = _get_figure_meta(fig)
     if (elems.get("scale_bar") or {}).get("style"):
         meta["scale_style"] = elems["scale_bar"]["style"]
     if (elems.get("north_arrow") or {}).get("style"):
         meta["north_style"] = elems["north_arrow"]["style"]
-    if ax_cbar is not None:
-        meta["has_cbar_ax"] = True
 
 
 @dataclass
@@ -625,28 +645,57 @@ def finalize_map_panel(
         )
 
     meta = _get_figure_meta(ax.figure) if ax.figure is not None else {}
+    panel_id_map = meta.get("panel_axis_ids") or {}
+    panel_id = panel_id_map.get(id(ax)) or ax.get_gid() or ""
     active_spec = load_active_layout_spec()
     elems = (active_spec or {}).get("elements") or {}
-    sb_spec = elems.get("scale_bar") or {}
-    na_spec = elems.get("north_arrow") or {}
+    init_elems = (active_spec or {}).get("initial_elements") or elems
 
-    eff_scalebar = bool(scalebar)
-    eff_north = bool(north)
+    def _find_panel_chrome_spec(arr_key: str, singleton_key: str) -> dict[str, Any]:
+        arr = elems.get(arr_key) or []
+        init_arr = init_elems.get(arr_key) or []
+        single = elems.get(singleton_key)
+        init_single = init_elems.get(singleton_key)
+        if arr:
+            if len(arr) == 1 and isinstance(arr[0], dict) and isinstance(single, dict):
+                arr_unchanged = bool(init_arr) and arr[0] == init_arr[0]
+                single_changed = isinstance(init_single, dict) and single != init_single
+                if arr_unchanged and single_changed:
+                    return single
+            if panel_id:
+                for item in arr:
+                    if isinstance(item, dict) and item.get("panel_id") == panel_id:
+                        return item
+            if len(arr) == 1 and isinstance(arr[0], dict):
+                return arr[0]
+            return {}
+        return single if isinstance(single, dict) else {}
+
+    sb_spec = _find_panel_chrome_spec("scale_bars", "scale_bar")
+    na_spec = _find_panel_chrome_spec("north_arrows", "north_arrow")
+
+    eff_scalebar = bool(scalebar) and str(scale_style).strip().lower() != "none"
+    eff_north = bool(north) and str(north_style).strip().lower() != "none"
     eff_scale_style = scale_style
     eff_north_style = north_style
     if active_spec is not None:
         if sb_spec:
-            if eff_scalebar and sb_spec.get("visible") is False:
+            if eff_scalebar and (sb_spec.get("visible") is False or str(sb_spec.get("style", "")).lower() == "none"):
                 eff_scalebar = False
             if sb_spec.get("style"):
                 eff_scale_style = str(sb_spec["style"])
         if na_spec:
-            if eff_north and na_spec.get("visible") is False:
+            if eff_north and (na_spec.get("visible") is False or str(na_spec.get("style", "")).lower() == "none"):
                 eff_north = False
             if na_spec.get("style"):
                 eff_north_style = str(na_spec["style"])
     meta["scale_style"] = eff_scale_style
     meta["north_style"] = eff_north_style
+    meta.setdefault("panel_scale_styles_by_ax", {})[id(ax)] = eff_scale_style
+    meta.setdefault("panel_north_styles_by_ax", {})[id(ax)] = eff_north_style
+    if panel_id:
+        meta.setdefault("panel_scale_styles", {})[panel_id] = eff_scale_style
+        meta.setdefault("panel_north_styles", {})[panel_id] = eff_north_style
 
     chrome_meta: dict[str, Any] | None = None
     if eff_scalebar or eff_north:
@@ -661,24 +710,6 @@ def finalize_map_panel(
             scale_style=eff_scale_style,
             north_style=eff_north_style,
         )
-        if active_spec is not None and ax.figure is not None:
-            init_elems = (active_spec.get("initial_elements") or elems)
-            if eff_scalebar and sb_spec.get("bbox"):
-                _reposition_gid_group(
-                    ax.figure,
-                    "scalebar",
-                    sb_spec.get("bbox"),
-                    visible=True,
-                    initial_bbox=(init_elems.get("scale_bar") or {}).get("bbox"),
-                )
-            if eff_north and na_spec.get("bbox"):
-                _reposition_gid_group(
-                    ax.figure,
-                    "north_arrow",
-                    na_spec.get("bbox"),
-                    visible=True,
-                    initial_bbox=(init_elems.get("north_arrow") or {}).get("bbox"),
-                )
 
     return {"graticule": grat_meta, "chrome": chrome_meta}
 

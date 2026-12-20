@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import queue
+from tempfile import NamedTemporaryFile
 from threading import Event, RLock, Thread
 import time
 from typing import Any, Callable
@@ -29,6 +30,54 @@ AOI_INLINE_LIMIT_BYTES = 2048
 
 def _calls_path(store: SessionStore) -> Path:
     return store.root / f"{store.session_id}.calls.jsonl"
+
+
+def _session_layers_path(output_dir: Path) -> Path:
+    return output_dir / "session_layers.json"
+
+
+def _normalize_layer_uri(raw: str) -> tuple[str, str]:
+    """Return (clean_file_path_str, normalized_full_uri) supporting |layername=..."""
+    raw_path, sep, layer_part = raw.partition("|layername=")
+    clean_resolved = str(Path(raw_path).expanduser().resolve())
+    if sep:
+        return clean_resolved, f"{clean_resolved}|layername={layer_part.split('|', 1)[0]}"
+    return clean_resolved, clean_resolved
+
+
+def _read_session_layers_doc(output_dir: Path) -> tuple[list[dict[str, Any]], str | None]:
+    path = _session_layers_path(output_dir)
+    if not path.is_file():
+        return [], None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return [], None
+    active_crs: str | None = None
+    if isinstance(data, dict):
+        items = data.get("layers")
+        raw_crs = data.get("active_crs")
+        if isinstance(raw_crs, str) and raw_crs.strip():
+            active_crs = raw_crs.strip()
+    elif isinstance(data, list):
+        items = data
+    else:
+        return [], None
+    if not isinstance(items, list):
+        return [], active_crs
+    return [item for item in items if isinstance(item, dict) and isinstance(item.get("path"), str) and item["path"].strip()], active_crs
+
+
+def _write_session_layers(output_dir: Path, layers: list[dict[str, Any]], *, active_crs: str | None = None) -> Path:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    target = _session_layers_path(output_dir)
+    payload: dict[str, Any] = {"version": 1, "layers": layers}
+    if active_crs:
+        payload["active_crs"] = active_crs
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=output_dir, delete=False, suffix=".tmp") as stream:
+        json.dump(payload, stream, ensure_ascii=False, indent=2)
+    Path(stream.name).replace(target)
+    return target
 
 
 def _norm_layer_key(raw: str) -> str:
@@ -284,8 +333,83 @@ class SessionManager:
         figures = self.figures.list_figures(output_dir)
 
         result_keys, result_paths = _collect_finish_result_paths(store, messages)
-        discovered_layers: list[dict[str, Any]] = []
+        cfg_roots = (self.workspace.project_dir.resolve(), cfg.output_root.resolve(), cfg.session_root.resolve())
+
+        persisted_raw, persisted_crs = _read_session_layers_doc(output_dir)
+        persisted_raw.sort(key=lambda item: int(item.get("order", 0)) if isinstance(item.get("order"), (int, float)) else 0)
+        persisted_layers: list[dict[str, Any]] = []
         seen_keys: set[str] = set()
+        for item in persisted_raw:
+            raw_p = str(item.get("path") or "").strip()
+            if not raw_p:
+                continue
+            try:
+                clean_file, norm_uri = _normalize_layer_uri(raw_p)
+            except OSError:
+                continue
+            clean_path = Path(clean_file)
+            if not clean_path.exists():
+                continue
+            if not any(clean_path.is_relative_to(root) for root in cfg_roots):
+                try:
+                    self.workspace.attach_file(str(clean_path))
+                except Exception:
+                    continue
+            key = _norm_layer_key(norm_uri)
+            if not key or key in seen_keys:
+                continue
+            seen_keys.add(key)
+            classified = self.workspace._classify_path(clean_path)
+            raw_kind = str(item.get("kind") or "")
+            kind = raw_kind if raw_kind in {"vector", "raster"} else (classified if classified in {"vector", "raster"} else "vector")
+            raw_role = str(item.get("role") or "")
+            role = raw_role if raw_role in {"input", "intermediate", "result"} else ("result" if key in result_keys else "input")
+            entry: dict[str, Any] = {
+                "path": norm_uri,
+                "name": clean_path.name,
+                "kind": kind,
+                "role": role,
+                "order": int(item.get("order", len(persisted_layers))) if isinstance(item.get("order"), (int, float)) else len(persisted_layers),
+            }
+            if isinstance(item.get("visible"), bool):
+                entry["visible"] = item["visible"]
+            if isinstance(item.get("opacity"), (int, float)) and not isinstance(item.get("opacity"), bool):
+                entry["opacity"] = max(0.0, min(1.0, float(item["opacity"])))
+            if isinstance(item.get("color"), str) and item["color"]:
+                entry["color"] = item["color"]
+            if isinstance(item.get("band"), int) and not isinstance(item.get("band"), bool):
+                entry["band"] = item["band"]
+            if isinstance(item.get("colormap"), str) and item["colormap"]:
+                entry["colormap"] = item["colormap"]
+            if "styleField" in item:
+                sf = item.get("styleField")
+                entry["styleField"] = str(sf) if isinstance(sf, str) and sf else None
+            if isinstance(item.get("useColormapForExport"), bool):
+                entry["useColormapForExport"] = item["useColormapForExport"]
+            if isinstance(item.get("classifyMethod"), str) and item["classifyMethod"]:
+                entry["classifyMethod"] = item["classifyMethod"]
+            if isinstance(item.get("numClasses"), int) and not isinstance(item.get("numClasses"), bool):
+                entry["numClasses"] = max(2, min(12, item["numClasses"]))
+            if isinstance(item.get("vectorStyleMode"), str) and item["vectorStyleMode"] in {"single", "unique", "graduated", "continuous", "proportional"}:
+                entry["vectorStyleMode"] = item["vectorStyleMode"]
+            if isinstance(item.get("vectorClassifyMethod"), str) and item["vectorClassifyMethod"] in {"jenks", "quantile", "equal_interval", "stddev", "geometric"}:
+                entry["vectorClassifyMethod"] = item["vectorClassifyMethod"]
+            if isinstance(item.get("vectorNumClasses"), int) and not isinstance(item.get("vectorNumClasses"), bool):
+                entry["vectorNumClasses"] = max(3, min(10, item["vectorNumClasses"]))
+            if isinstance(item.get("vectorCategories"), list):
+                entry["vectorCategories"] = [str(c) for c in item["vectorCategories"][:64]]
+            if isinstance(item.get("vectorRange"), list) and len(item["vectorRange"]) == 2:
+                try:
+                    entry["vectorRange"] = [float(item["vectorRange"][0]), float(item["vectorRange"][1])]
+                except (TypeError, ValueError):
+                    pass
+            if isinstance(item.get("vectorColormap"), str) and item["vectorColormap"]:
+                entry["vectorColormap"] = item["vectorColormap"]
+            if isinstance(item.get("useStyleForExport"), bool):
+                entry["useStyleForExport"] = item["useStyleForExport"]
+            persisted_layers.append(entry)
+
+        discovered_layers: list[dict[str, Any]] = []
         for row in history_rows:
             for p in _extract_row_output_paths(row):
                 clean_file = p.split("|layername=", 1)[0]
@@ -314,6 +438,8 @@ class SessionManager:
                         "role": "result",
                     })
 
+        merged_layers = [*persisted_layers, *discovered_layers]
+
         return {
             "session_id": session_id,
             "busy": rt.busy,
@@ -323,9 +449,76 @@ class SessionManager:
             "messages": messages,
             "executions": history_rows,
             "figures": figures,
-            "layers": discovered_layers,
+            "layers": merged_layers,
+            "active_crs": persisted_crs,
             "usage": usage,
         }
+
+    def save_session_layers(
+        self,
+        session_id: str,
+        layers: list[dict[str, Any]],
+        *,
+        active_crs: str | None = None,
+    ) -> dict[str, Any]:
+        cfg = self.workspace.load_config()
+        output_dir = cfg.output_root / session_id
+        saved: list[dict[str, Any]] = []
+        skipped = 0
+        seen: set[str] = set()
+        for idx, item in enumerate(layers):
+            if not isinstance(item, dict):
+                skipped += 1
+                continue
+            raw_p = str(item.get("path") or "").strip()
+            if not raw_p:
+                skipped += 1
+                continue
+            try:
+                authorized = self.workspace.authorize_path(raw_p)
+                _, sep, layer_part = raw_p.partition("|layername=")
+                norm_uri = f"{authorized}|layername={layer_part.split('|', 1)[0]}" if sep else str(authorized)
+            except (PermissionError, ValueError, OSError):
+                skipped += 1
+                continue
+            key = _norm_layer_key(norm_uri)
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            classified = self.workspace._classify_path(authorized)
+            raw_kind = str(item.get("kind") or "")
+            kind = raw_kind if raw_kind in {"vector", "raster"} else (classified if classified in {"vector", "raster"} else "vector")
+            raw_role = str(item.get("role") or "")
+            role = raw_role if raw_role in {"input", "intermediate", "result"} else "input"
+            order_val = item.get("order")
+            order_int = int(order_val) if isinstance(order_val, (int, float)) and not isinstance(order_val, bool) else idx
+            record: dict[str, Any] = {
+                "path": norm_uri,
+                "kind": kind,
+                "role": role,
+                "visible": bool(item.get("visible", True)),
+                "opacity": max(0.0, min(1.0, float(item.get("opacity", 1.0)))) if isinstance(item.get("opacity"), (int, float)) and not isinstance(item.get("opacity"), bool) else 1.0,
+                "color": str(item.get("color") or "#0f766e"),
+                "band": int(item.get("band", 1)) if isinstance(item.get("band"), int) and not isinstance(item.get("band"), bool) else 1,
+                "colormap": str(item.get("colormap") or "viridis"),
+                "styleField": str(item["styleField"]) if isinstance(item.get("styleField"), str) and item["styleField"] else None,
+                "order": order_int,
+                "useColormapForExport": bool(item.get("useColormapForExport", False)),
+                "classifyMethod": str(item["classifyMethod"]) if isinstance(item.get("classifyMethod"), str) and item["classifyMethod"] else None,
+                "numClasses": max(2, min(12, int(item["numClasses"]))) if isinstance(item.get("numClasses"), int) and not isinstance(item.get("numClasses"), bool) else None,
+                "vectorStyleMode": str(item["vectorStyleMode"]) if isinstance(item.get("vectorStyleMode"), str) and item["vectorStyleMode"] in {"single", "unique", "graduated", "continuous", "proportional"} else None,
+                "vectorClassifyMethod": str(item["vectorClassifyMethod"]) if isinstance(item.get("vectorClassifyMethod"), str) and item["vectorClassifyMethod"] in {"jenks", "quantile", "equal_interval", "stddev", "geometric"} else None,
+                "vectorNumClasses": max(3, min(10, int(item["vectorNumClasses"]))) if isinstance(item.get("vectorNumClasses"), int) and not isinstance(item.get("vectorNumClasses"), bool) else None,
+                "vectorCategories": [str(c) for c in item["vectorCategories"][:64]] if isinstance(item.get("vectorCategories"), list) else None,
+                "vectorRange": [float(item["vectorRange"][0]), float(item["vectorRange"][1])] if isinstance(item.get("vectorRange"), list) and len(item["vectorRange"]) == 2 else None,
+                "vectorColormap": str(item["vectorColormap"]) if isinstance(item.get("vectorColormap"), str) and item["vectorColormap"] else None,
+                "useStyleForExport": bool(item.get("useStyleForExport", False)),
+            }
+            saved.append(record)
+        saved.sort(key=lambda x: x["order"])
+        clean_crs = (active_crs or "").strip() or None
+        _write_session_layers(output_dir, saved, active_crs=clean_crs)
+        return {"ok": True, "session_id": session_id, "layers": saved, "active_crs": clean_crs, "skipped": skipped}
 
     def get_executions(self, session_id: str, execution_id: str | None = None, section: str = "summary", cursor: int = 0) -> dict[str, Any]:
         cfg = self.workspace.load_config()
@@ -372,6 +565,43 @@ class SessionManager:
         if policy not in {"auto", "plan_first", "step_review"}:
             policy = "auto"
 
+        raw_layer_cmaps = raw.get("layer_colormaps") or ()
+        layer_colormaps: list[dict[str, Any]] = []
+        if isinstance(raw_layer_cmaps, (list, tuple)):
+            for item in raw_layer_cmaps:
+                if not isinstance(item, dict) or not item.get("path") or not item.get("colormap"):
+                    continue
+                entry_cmap: dict[str, Any] = {
+                    "path": str(item["path"]),
+                    "name": str(item.get("name") or Path(str(item["path"]).split("|layername=", 1)[0]).name),
+                    "band": int(item.get("band", 1)) if isinstance(item.get("band"), int) and not isinstance(item.get("band"), bool) else 1,
+                    "colormap": str(item["colormap"]),
+                    "discrete": bool(item.get("discrete", False)),
+                }
+                if isinstance(item.get("classify_method"), str) and item["classify_method"]:
+                    entry_cmap["classify_method"] = item["classify_method"]
+                if isinstance(item.get("num_classes"), int) and not isinstance(item.get("num_classes"), bool):
+                    entry_cmap["num_classes"] = max(2, min(12, item["num_classes"]))
+                layer_colormaps.append(entry_cmap)
+
+        raw_layer_styles = raw.get("layer_styles") or ()
+        layer_styles: list[dict[str, Any]] = []
+        if isinstance(raw_layer_styles, (list, tuple)):
+            for item in raw_layer_styles:
+                if not isinstance(item, dict) or not item.get("path"):
+                    continue
+                st_entry: dict[str, Any] = {
+                    "path": str(item["path"]),
+                    "name": str(item.get("name") or Path(str(item["path"]).split("|layername=", 1)[0]).name),
+                    "style_mode": str(item.get("style_mode") or "single"),
+                }
+                for key in ("field", "classify_method", "colormap", "color"):
+                    if isinstance(item.get(key), str) and item[key]:
+                        st_entry[key] = item[key]
+                if isinstance(item.get("num_classes"), int) and not isinstance(item.get("num_classes"), bool):
+                    st_entry["num_classes"] = max(3, min(10, item["num_classes"]))
+                layer_styles.append(st_entry)
+
         return WorkspaceContext(
             selected_layers=tuple(str(x) for x in (raw.get("selected_layers") or ())),
             drawn_bbox_wgs84=tuple(float(x) for x in drawn_bbox) if isinstance(drawn_bbox, (list, tuple)) and len(drawn_bbox) == 4 else None,
@@ -383,7 +613,13 @@ class SessionManager:
             drawn_geometry_geojson=drawn_geom if isinstance(drawn_geom, dict) else None,
             figure_annotations=tuple(dict(a) for a in (raw.get("figure_annotations") or ()) if isinstance(a, dict)),
             execution_policy=policy,
-            cartography_preferences={k: v for k, v in (preferences or {}).items() if k in {"north_style", "scale_style", "label_language"}},
+            cartography_preferences={
+                k: v
+                for k, v in (preferences or {}).items()
+                if k in {"north_style", "scale_style", "label_language", "show_title", "show_graticule"}
+            },
+            layer_colormaps=tuple(layer_colormaps),
+            layer_styles=tuple(layer_styles),
         )
 
     def _run_turn_async(

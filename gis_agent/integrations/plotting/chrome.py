@@ -399,13 +399,29 @@ def add_scalebar_and_north(
     scale_style: str = "cartographic",
     north_style: str = "compass_star",
 ) -> dict[str, Any]:
-    """自动选择整洁比例尺长度并渲染出版级分段比例尺（cartographic/ticked/double_box）与罗盘星指北针（compass_star/sleek_needle/chevron/line_arrow）。"""
+    """自动选择整洁比例尺长度并渲染出版级分段比例尺（cartographic/ticked/double_box/none）与罗盘星指北针（compass_star/sleek_needle/chevron/line_arrow/none）。"""
     scale_st = scale_style.strip().lower()
-    if scale_st not in {"cartographic", "ticked", "double_box"}:
-        raise ValueError(f"不支持的 scale_style '{scale_style}'；可选 'cartographic'、'ticked' 或 'double_box'。")
+    if scale_st not in {"cartographic", "ticked", "double_box", "none"}:
+        raise ValueError(f"不支持的 scale_style '{scale_style}'；可选 'cartographic'、'ticked'、'double_box' 或 'none'。")
     north_st = north_style.strip().lower()
-    if north_st not in {"compass_star", "sleek_needle", "chevron", "line_arrow"}:
-        raise ValueError(f"不支持的 north_style '{north_style}'；可选 'compass_star'、'sleek_needle'、'chevron' 或 'line_arrow'。")
+    if north_st not in {"compass_star", "sleek_needle", "chevron", "line_arrow", "none"}:
+        raise ValueError(f"不支持的 north_style '{north_style}'；可选 'compass_star'、'sleek_needle'、'chevron'、'line_arrow' 或 'none'。")
+    if scale_st == "none":
+        scale = False
+    if north_st == "none":
+        north = False
+    if not scale and not north:
+        return {
+            "scale_length_m": None,
+            "label": None,
+            "backend": "none",
+            "scale_style": scale_st,
+            "north_style": north_st,
+            "scalebar_loc": None,
+            "north_loc": None,
+            "scale_artist": None,
+            "north_artists": [],
+        }
 
     tick_pt = _resolve_pt(fontsize, "xtick.labelsize", 10.0)
     north_pt = _snap_even(tick_pt + 2.0, 12)
@@ -480,7 +496,7 @@ def add_scalebar_and_north(
     fmt = lambda v: f"{int(round(v))}" if abs(v - round(v)) < 1e-6 else f"{v:.1f}"
 
     is_geo = hasattr(ax, "projection")
-    backend = f"cartographic_{scale_st}" if scale else "north_only"
+    backend = f"cartographic_{scale_st}" if scale else ("north_only" if north else "none")
     scale_artist = None
 
     if scale and use_matplotlib_scalebar and (not is_geo) and units_norm in {"metre", "meter", "m"}:
@@ -843,8 +859,69 @@ def add_clean_legend(
                 "marker": "o",
                 "alpha": 1.0,
             }
+        elif isinstance(raw, Line2D):
+            val = None
+            raw_lbl = str(raw.get_label() or "")
+            raw_ls = str(raw.get_linestyle())
+            raw_marker = raw.get_marker()
+            raw_alpha = raw.get_alpha()
+            if raw_ls in {"None", "", "none"} and raw_marker not in {None, "None", "", "none"}:
+                mfc = raw.get_markerfacecolor()
+                mec = raw.get_markeredgecolor()
+                item = {
+                    "label": raw_lbl,
+                    "color": mfc if mfc not in (None, "none", "None") else raw.get_color(),
+                    "kind": "marker",
+                    "pct": None,
+                    "edgecolor": mec if mec not in (None, "none", "None") else raw.get_color(),
+                    "lw": float(raw.get_markeredgewidth() or 0.8),
+                    "hatch": None,
+                    "marker": raw_marker,
+                    "alpha": float(raw_alpha) if raw_alpha is not None else 1.0,
+                }
+            else:
+                item = {
+                    "label": raw_lbl,
+                    "color": raw.get_color(),
+                    "kind": "line",
+                    "pct": None,
+                    "edgecolor": raw.get_color(),
+                    "lw": float(raw.get_linewidth() or 1.5),
+                    "linestyle": raw.get_linestyle(),
+                    "hatch": None,
+                    "marker": "o",
+                    "alpha": float(raw_alpha) if raw_alpha is not None else 1.0,
+                }
+        elif isinstance(raw, Patch):
+            val = None
+            raw_alpha = raw.get_alpha()
+            item = {
+                "label": str(raw.get_label() or ""),
+                "color": raw.get_facecolor(),
+                "kind": "patch",
+                "pct": None,
+                "edgecolor": raw.get_edgecolor(),
+                "lw": float(raw.get_linewidth() if raw.get_linewidth() is not None else 0.5),
+                "hatch": raw.get_hatch(),
+                "marker": "o",
+                "alpha": float(raw_alpha) if raw_alpha is not None else 1.0,
+            }
+        elif isinstance(raw, matplotlib.artist.Artist):
+            val = None
+            item = {
+                "label": str(raw.get_label() or ""),
+                "color": None,
+                "kind": "artist",
+                "artist": raw,
+                "pct": None,
+                "edgecolor": None,
+                "lw": 1.0,
+                "hatch": None,
+                "marker": "o",
+                "alpha": 1.0,
+            }
         else:
-            raise ValueError("items 元素需为 dict 或 (label, color[, pct]) 元组。")
+            raise ValueError("items 元素需为 dict、(label, color[, pct]) 元组或 Matplotlib Artist。")
         if val is not None:
             numeric_vals.append(float(val))
         parsed_items.append(item)
@@ -854,6 +931,9 @@ def add_clean_legend(
 
     handles: list[Any] = []
     for item in parsed_items:
+        if item["kind"] == "artist":
+            handles.append(item["artist"])
+            continue
         label = item["label"]
         pct = item["pct"]
         if show_pct and pct is not None:
@@ -864,7 +944,9 @@ def add_clean_legend(
             item["kind"], item["color"], item["edgecolor"], item["lw"], item["hatch"], item["marker"], item["alpha"]
         )
         if kind == "line":
-            handles.append(Line2D([0], [0], color=color, linewidth=lw, label=label, alpha=alpha))
+            handles.append(
+                Line2D([0], [0], color=color, linewidth=lw, linestyle=item.get("linestyle", "-"), label=label, alpha=alpha)
+            )
         elif kind == "marker":
             handles.append(
                 Line2D([0], [0], color="none", marker=marker, markerfacecolor=color,

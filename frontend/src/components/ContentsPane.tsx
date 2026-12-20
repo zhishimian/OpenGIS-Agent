@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  AtSign,
   ChevronDown,
   Eye,
   EyeOff,
@@ -18,6 +19,8 @@ import {
 import { api } from "../api/client";
 import { useStudioStore } from "../store/useStudioStore";
 import { isValidWgs84Bbox } from "../utils/layerOrder";
+import { getContinuousCss, getDiscreteColors, getSteppedColors } from "../utils/rasterPalettes";
+import { resolveVectorPalette, resolveVectorStyleMode } from "../utils/vectorSymbology";
 import type { LayerItem, LayerRole } from "../types/studio";
 
 const ROLE_SECTIONS: Array<{ role: LayerRole; title: string }> = [
@@ -26,21 +29,23 @@ const ROLE_SECTIONS: Array<{ role: LayerRole; title: string }> = [
   { role: "intermediate", title: "中间过程" },
 ];
 
-const RAMP_CSS: Record<string, string> = {
-  pub_dem_terrain: "linear-gradient(90deg, #4b8f53, #d9ca82, #b8783e, #6d3a24, #f0eded)",
-  nordic_snow: "linear-gradient(90deg, #eff6fb, #9ccae5, #3d82b8, #194873)",
-  slate_teal: "linear-gradient(90deg, #edf4f4, #90c3c2, #2b7b7d, #114348)",
-  carto_oryel: "linear-gradient(90deg, #f6d2a9, #f19c7c, #dd686c, #a83c5d)",
-  terrain: "linear-gradient(90deg, #333399, #009966, #cccc66, #996633, #ffffff)",
-  viridis: "linear-gradient(90deg, #440154, #31688e, #35b779, #fde725)",
-  RdYlBu: "linear-gradient(90deg, #a50026, #fdae61, #ffffbf, #abd9e9, #313695)",
-  magma: "linear-gradient(90deg, #000004, #721f81, #f1605d, #fcfdbf)",
-  cividis: "linear-gradient(90deg, #00204d, #575c6e, #a69d75, #ffea46)",
-};
-
-function LayerSwatch({ layer }: { layer: LayerItem }) {
+export function LayerSwatch({ layer }: { layer: LayerItem }) {
   if (layer.kind === "raster") {
-    const bg = RAMP_CSS[layer.colormap] || RAMP_CSS.viridis;
+    const discreteColors = getDiscreteColors(layer.colormap);
+    const isClassified = Boolean(layer.classifyMethod && layer.classifyMethod !== "continuous");
+    if (discreteColors || isClassified) {
+      const blocks = discreteColors || getSteppedColors(layer.colormap, layer.numClasses ?? 5);
+      return (
+        <div className="mt-1 pl-5 pr-1">
+          <div className="h-2.5 w-full rounded-[2px] border border-[#cbd5d0] flex overflow-hidden">
+            {blocks.map((hex, i) => (
+              <span key={i} className="flex-1 h-full" style={{ background: hex }} />
+            ))}
+          </div>
+        </div>
+      );
+    }
+    const bg = getContinuousCss(layer.colormap);
     return (
       <div className="mt-1 pl-5 pr-1">
         <div className="h-2.5 w-full rounded-[2px] border border-[#cbd5d0]" style={{ background: bg }} />
@@ -48,15 +53,36 @@ function LayerSwatch({ layer }: { layer: LayerItem }) {
     );
   }
   const gtype = (layer.geometryType || "").toLowerCase();
-  if (layer.styleField && layer.palette.length > 0) {
+  const vecMode = resolveVectorStyleMode(layer);
+  const vecPalette = resolveVectorPalette(layer);
+  if (vecMode === "continuous" && layer.styleField) {
+    const bg = getContinuousCss(layer.vectorColormap || "nordic_snow");
+    return (
+      <div className="mt-1 pl-5 pr-1 flex items-center gap-1">
+        <div className="flex-1 h-2 rounded-[2px] border border-[#cbd5d0]" style={{ background: bg }} />
+        <span className="text-[10px] text-[#849299] truncate max-w-[70px]">{layer.styleField}</span>
+      </div>
+    );
+  }
+  if ((vecMode === "unique" || vecMode === "graduated") && layer.styleField && vecPalette.length > 0) {
     return (
       <div className="mt-1 pl-5 pr-1 flex items-center gap-1">
         <div className="flex-1 h-2 rounded-[2px] overflow-hidden flex border border-[#cbd5d0]">
-          {layer.palette.slice(0, 5).map((hex, i) => (
+          {vecPalette.slice(0, 6).map((hex, i) => (
             <span key={i} className="flex-1 h-full" style={{ background: hex }} />
           ))}
         </div>
         <span className="text-[10px] text-[#849299] truncate max-w-[70px]">{layer.styleField}</span>
+      </div>
+    );
+  }
+  if (vecMode === "proportional" && layer.styleField) {
+    return (
+      <div className="mt-1 pl-5 flex items-center gap-1.5 text-[10px] text-[#849299]">
+        <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: layer.color }} />
+        <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: layer.color }} />
+        <span className="w-3.5 h-3.5 rounded-full shrink-0" style={{ background: layer.color }} />
+        <span className="truncate max-w-[70px]">{layer.styleField}</span>
       </div>
     );
   }
@@ -95,11 +121,14 @@ export function ContentsPane() {
     soloLayerId,
     orderPinned,
     pickerOpen,
+    selectedLayerPaths,
     attachAndAddLayer,
     setLeftPaneOpen,
     setActiveLayerId,
     setActiveTab,
     setRightPaneTab,
+    toggleLayerSelectedForContext,
+    insertLayerMentionToChat,
     toggleLayerVisible,
     toggleLayerSolo,
     moveLayer,
@@ -229,6 +258,7 @@ export function ContentsPane() {
                   const idx = layers.findIndex((x) => x.id === lyr.id);
                   const isActive = lyr.id === resolvedActiveId;
                   const isSolo = soloLayerId === lyr.id;
+                  const isCited = selectedLayerPaths.includes(lyr.path);
                   const validBounds = isValidWgs84Bbox(lyr.fullBboxWgs84 || lyr.bboxWgs84);
 
                   return (
@@ -267,7 +297,29 @@ export function ContentsPane() {
                           </span>
                         </div>
 
-                        <div className="flex items-center gap-0.5 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity text-[#4b5b63]">
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const wasCited = selectedLayerPaths.includes(lyr.path);
+                              if (wasCited) {
+                                toggleLayerSelectedForContext(lyr.path);
+                              } else {
+                                insertLayerMentionToChat(lyr.path, lyr.name);
+                              }
+                            }}
+                            title={isCited ? "取消引用" : "引用到对话"}
+                            aria-label={isCited ? `取消引用 ${lyr.name}` : `引用 ${lyr.name} 到对话`}
+                            className={`p-0.5 rounded transition-opacity cursor-pointer ${
+                              isCited
+                                ? "opacity-100 text-[#0f766e] bg-[#eaf5f3] hover:bg-[#d8efe9]"
+                                : "opacity-0 group-hover:opacity-100 text-[#86847c] hover:text-[#181817] hover:bg-white"
+                            }`}
+                          >
+                            <AtSign size={11} />
+                          </button>
+                          <div className="flex items-center gap-0.5 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity text-[#4b5b63]">
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
@@ -350,6 +402,7 @@ export function ContentsPane() {
                           >
                             <Trash2 size={11} />
                           </button>
+                          </div>
                         </div>
                       </div>
 

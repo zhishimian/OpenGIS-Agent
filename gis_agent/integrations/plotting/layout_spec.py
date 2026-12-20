@@ -1,6 +1,14 @@
 """标准化地图布局工程协议 `layout_spec.json`（version: 1）读写、校验与画布应用工具。
 
 所有元素边界框统一采用画布归一化坐标 `[x0, y0, x1, y1]`（`origin: "bottom-left"`，范围 `0.0~1.0`）。
+支持多联图按实例拆分的数组字段：
+- `scale_bars`
+- `north_arrows`
+- `legends`
+- `colorbars`
+- `panel_titles`
+- `map_panels`
+同时保留 `title`、`legend`、`scale_bar`、`north_arrow` 单例字段以保持向后兼容。
 """
 from __future__ import annotations
 
@@ -32,9 +40,10 @@ SAVED_LAYOUTS_DIRNAME = ".opengis_layouts"
 SAVED_LAYOUT_SUFFIX = ".ogis-layout.json"
 
 _VALID_HA = {"left", "center", "right"}
-_VALID_SCALE_STYLES = {"cartographic", "ticked", "double_box"}
-_VALID_NORTH_STYLES = {"compass_star", "sleek_needle", "chevron", "line_arrow"}
-_LEGEND_AXES_GIDS = {"legend", "colorbar", "composite_sidebar_legend", "bivariate_legend", "size_legend"}
+_VALID_SCALE_STYLES = {"cartographic", "ticked", "double_box", "none"}
+_VALID_NORTH_STYLES = {"compass_star", "sleek_needle", "chevron", "line_arrow", "none"}
+_COLORBAR_AXES_GIDS = {"colorbar", "<colorbar>"}
+_LEGEND_AXES_GIDS = {"legend", "composite_sidebar_legend", "bivariate_legend", "size_legend"}
 
 
 def _utc_now_iso() -> str:
@@ -47,6 +56,17 @@ def _clamp01(value: float) -> float:
 
 def _round4(value: float) -> float:
     return round(float(value), 4)
+
+
+def _slug(value: str, fallback: str = "item") -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(value)).strip("_")
+    return cleaned or fallback
+
+
+def _unique_id(seen: dict[str, int], base: str) -> str:
+    count = seen.get(base, 0) + 1
+    seen[base] = count
+    return base if count == 1 else f"{base}_{count}"
 
 
 def _norm_bbox_from_window(win_bbox: Bbox | None, fig_bbox: Bbox) -> list[float] | None:
@@ -70,6 +90,22 @@ def _norm_bbox_from_window(win_bbox: Bbox | None, fig_bbox: Bbox) -> list[float]
     if y1 < y0:
         y0, y1 = y1, y0
     return [_round4(x0), _round4(y0), _round4(x1), _round4(y1)]
+
+
+def _axes_norm_bbox(ax: Axes) -> list[float]:
+    pos = ax.get_position()
+    x0, y0, x1, y1 = (_clamp01(pos.x0), _clamp01(pos.y0), _clamp01(pos.x1), _clamp01(pos.y1))
+    if x1 < x0:
+        x0, x1 = x1, x0
+    if y1 < y0:
+        y0, y1 = y1, y0
+    return [_round4(x0), _round4(y0), _round4(x1), _round4(y1)]
+
+
+def _bbox_center(bbox: list[float] | tuple[float, ...] | None) -> tuple[float, float] | None:
+    if not bbox or len(bbox) != 4:
+        return None
+    return 0.5 * (float(bbox[0]) + float(bbox[2])), 0.5 * (float(bbox[1]) + float(bbox[3]))
 
 
 def _bbox_diff_gt(a: list[float] | None, b: list[float] | None, tol: float = 0.003) -> bool:
@@ -102,7 +138,7 @@ def validate_bbox(bbox: Any, *, field_name: str = "bbox", allow_none: bool = Tru
 
 
 def default_elements() -> dict[str, Any]:
-    """返回标准元素字典的默认值骨架。"""
+    """返回标准元素字典的默认值骨架（含多实例数组字段与向后兼容单例字段）。"""
     return {
         "title": {
             "bbox": None,
@@ -127,6 +163,11 @@ def default_elements() -> dict[str, Any]:
             "style": "compass_star",
             "visible": True,
         },
+        "scale_bars": [],
+        "north_arrows": [],
+        "legends": [],
+        "colorbars": [],
+        "panel_titles": [],
         "map_panels": [],
     }
 
@@ -174,6 +215,61 @@ def _validate_positive_float(val: Any, field_name: str) -> float:
     return fval
 
 
+def _validate_instance_array(
+    raw_list: Any,
+    *,
+    field_name: str,
+    prefix: str,
+    kind: str,
+) -> list[dict[str, Any]]:
+    if raw_list is None:
+        return []
+    if not isinstance(raw_list, list):
+        raise ValueError(f"{field_name} 必须是数组。")
+    out: list[dict[str, Any]] = []
+    for idx, item in enumerate(raw_list):
+        if not isinstance(item, dict):
+            raise ValueError(f"{field_name}[{idx}] 必须是对象。")
+        panel_id = str(item.get("panel_id") or "figure")
+        inst_id = str(item.get("id") or f"{prefix}:{panel_id}_{idx + 1}")
+        label = str(item.get("label") or f"{prefix} · {panel_id}")
+        bbox = validate_bbox(item.get("bbox"), field_name=f"{field_name}[{idx}].bbox", allow_none=True)
+        visible = bool(item.get("visible", True))
+        base: dict[str, Any] = {
+            **{
+                k: v
+                for k, v in item.items()
+                if k not in {"id", "panel_id", "label", "bbox", "visible", "style", "title", "fontsize", "label_text", "text"}
+            },
+            "id": inst_id,
+            "panel_id": panel_id,
+            "label": label,
+            "bbox": bbox,
+            "visible": visible,
+        }
+        if kind == "scale_bar":
+            st = str(item.get("style", "cartographic")).strip().lower()
+            if st not in _VALID_SCALE_STYLES:
+                raise ValueError(f"{field_name}[{idx}].style 仅支持 {sorted(_VALID_SCALE_STYLES)}。")
+            base["style"] = st
+        elif kind == "north_arrow":
+            st = str(item.get("style", "compass_star")).strip().lower()
+            if st not in _VALID_NORTH_STYLES:
+                raise ValueError(f"{field_name}[{idx}].style 仅支持 {sorted(_VALID_NORTH_STYLES)}。")
+            base["style"] = st
+        elif kind == "legend":
+            base["title"] = str(item.get("title", ""))
+            base["fontsize"] = round(_validate_positive_float(item.get("fontsize", 10.0), f"{field_name}[{idx}].fontsize"), 2)
+        elif kind == "colorbar":
+            base["label_text"] = str(item.get("label_text", ""))
+            base["fontsize"] = round(_validate_positive_float(item.get("fontsize", 10.0), f"{field_name}[{idx}].fontsize"), 2)
+        elif kind == "panel_title":
+            base["text"] = str(item.get("text", ""))
+            base["fontsize"] = round(_validate_positive_float(item.get("fontsize", 12.0), f"{field_name}[{idx}].fontsize"), 2)
+        out.append(base)
+    return out
+
+
 def _validate_elements(raw: Any, *, field_name: str = "elements") -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise ValueError(f"{field_name} 必须是对象。")
@@ -199,7 +295,7 @@ def _validate_elements(raw: Any, *, field_name: str = "elements") -> dict[str, A
     else:
         raise ValueError(f"{field_name}.title 必须是对象。")
 
-    # legend
+    # legacy singleton legend
     l_raw = raw.get("legend")
     if l_raw is None:
         result["legend"] = copy.deepcopy(defaults["legend"])
@@ -214,7 +310,7 @@ def _validate_elements(raw: Any, *, field_name: str = "elements") -> dict[str, A
     else:
         raise ValueError(f"{field_name}.legend 必须是对象。")
 
-    # scale_bar
+    # legacy singleton scale_bar
     sb_raw = raw.get("scale_bar")
     if sb_raw is None:
         result["scale_bar"] = copy.deepcopy(defaults["scale_bar"])
@@ -231,7 +327,7 @@ def _validate_elements(raw: Any, *, field_name: str = "elements") -> dict[str, A
     else:
         raise ValueError(f"{field_name}.scale_bar 必须是对象。")
 
-    # north_arrow
+    # legacy singleton north_arrow
     na_raw = raw.get("north_arrow")
     if na_raw is None:
         result["north_arrow"] = copy.deepcopy(defaults["north_arrow"])
@@ -247,6 +343,23 @@ def _validate_elements(raw: Any, *, field_name: str = "elements") -> dict[str, A
         }
     else:
         raise ValueError(f"{field_name}.north_arrow 必须是对象。")
+
+    # multi-instance arrays
+    result["scale_bars"] = _validate_instance_array(
+        raw.get("scale_bars"), field_name=f"{field_name}.scale_bars", prefix="scale_bar", kind="scale_bar"
+    )
+    result["north_arrows"] = _validate_instance_array(
+        raw.get("north_arrows"), field_name=f"{field_name}.north_arrows", prefix="north_arrow", kind="north_arrow"
+    )
+    result["legends"] = _validate_instance_array(
+        raw.get("legends"), field_name=f"{field_name}.legends", prefix="legend", kind="legend"
+    )
+    result["colorbars"] = _validate_instance_array(
+        raw.get("colorbars"), field_name=f"{field_name}.colorbars", prefix="colorbar", kind="colorbar"
+    )
+    result["panel_titles"] = _validate_instance_array(
+        raw.get("panel_titles"), field_name=f"{field_name}.panel_titles", prefix="panel_title", kind="panel_title"
+    )
 
     # map_panels
     panels_raw = raw.get("map_panels")
@@ -400,6 +513,35 @@ def _facecolor_hex(figure: Figure) -> str:
         return "#ffffff"
 
 
+def _assign_panel_ids(map_panels: tuple[Any, ...]) -> list[tuple[str, Any]]:
+    seen: dict[str, int] = {}
+    out: list[tuple[str, Any]] = []
+    for panel in map_panels:
+        pid = _unique_id(seen, _slug(str(panel.name), "panel"))
+        out.append((pid, panel))
+    return out
+
+
+def _nearest_panel_id(bbox: list[float] | None, panel_infos: list[tuple[str, list[float]]]) -> str:
+    if not panel_infos:
+        return "figure"
+    c = _bbox_center(bbox)
+    if c is None:
+        return panel_infos[0][0]
+    cx, cy = c
+    best_id = panel_infos[0][0]
+    best_dist = float("inf")
+    for pid, pbox in panel_infos:
+        pc = _bbox_center(pbox)
+        if pc is None:
+            continue
+        dist = math.hypot(cx - pc[0], cy - pc[1])
+        if dist < best_dist:
+            best_dist = dist
+            best_id = pid
+    return best_id
+
+
 def _find_title_artist(figure: Figure, map_panels: tuple[Any, ...] = ()) -> Text | None:
     sup = getattr(figure, "_suptitle", None)
     if sup is not None:
@@ -407,8 +549,11 @@ def _find_title_artist(figure: Figure, map_panels: tuple[Any, ...] = ()) -> Text
     inv_fig = figure.transFigure.inverted()
     candidates: list[tuple[float, Text]] = []
     for txt in figure.texts:
-        if txt.get_gid() == "figure_title":
+        gid = txt.get_gid() or ""
+        if gid == "figure_title":
             return txt
+        if gid.startswith("panel_title_override:"):
+            continue
         content = txt.get_text().strip()
         if not content:
             continue
@@ -421,37 +566,132 @@ def _find_title_artist(figure: Figure, map_panels: tuple[Any, ...] = ()) -> Text
     if candidates:
         candidates.sort(key=lambda item: item[0], reverse=True)
         return candidates[0][1]
-    if len(map_panels) == 1:
-        ax = map_panels[0].axes
-        if ax.title is not None and ax.title.get_text().strip():
-            return ax.title
     return None
 
 
-def _find_legend_target(figure: Figure) -> tuple[Legend | None, Axes | None]:
+def _collect_gid_groups_by_axes(
+    figure: Figure,
+    gid: str,
+    panel_id_by_ax: dict[int, str],
+) -> list[tuple[str, Axes, list[Any]]]:
+    """按所属 Axes 独立收集具有指定 `gid` 的图元分组，严禁跨面板求并集。"""
+    groups: list[tuple[str, Axes, list[Any]]] = []
+    for idx, ax in enumerate(figure.axes):
+        matched = [ch for ch in ax.get_children() if getattr(ch, "get_gid", lambda: None)() == gid]
+        if matched:
+            pid = panel_id_by_ax.get(id(ax)) or _slug(str(ax.get_gid() or f"axes_{idx}"))
+            groups.append((pid, ax, matched))
+    return groups
+
+
+def _collect_legend_instances(
+    figure: Figure,
+    panel_id_by_ax: dict[int, str],
+    panel_infos: list[tuple[str, list[float]]],
+    renderer: Any,
+) -> list[tuple[str, str, Legend | None, Axes | None]]:
+    """收集画布上每个独立的 Legend（或专用空图例 Axes），返回 `(id, panel_id, legend, owner_ax)`。"""
+    seen_ids: dict[str, int] = {}
+    seen_leg_obj: set[int] = set()
+    instances: list[tuple[str, str, Legend | None, Axes | None]] = []
+
     for lg in getattr(figure, "legends", ()):
-        if lg is not None:
-            return lg, None
+        if lg is None or id(lg) in seen_leg_obj:
+            continue
+        seen_leg_obj.add(id(lg))
+        bbox = None
+        if renderer is not None:
+            try:
+                bbox = _norm_bbox_from_window(lg.get_window_extent(renderer), figure.bbox)
+            except Exception:
+                bbox = None
+        pid = _nearest_panel_id(bbox, panel_infos)
+        inst_id = _unique_id(seen_ids, f"legend:{pid}")
+        instances.append((inst_id, pid, lg, None))
+
     for ax in figure.axes:
-        if ax.get_gid() in _LEGEND_AXES_GIDS:
-            for lg in ax.findobj(Legend):
-                return lg, ax
-    for ax in figure.axes:
-        for lg in ax.findobj(Legend):
-            return lg, ax
-    for ax in figure.axes:
-        if ax.get_gid() in _LEGEND_AXES_GIDS:
-            return None, ax
-    return None, None
+        found = [lg for lg in ax.findobj(Legend) if getattr(lg, "axes", None) is ax]
+        if found:
+            for lg in found:
+                if id(lg) in seen_leg_obj:
+                    continue
+                seen_leg_obj.add(id(lg))
+                if id(ax) in panel_id_by_ax:
+                    pid = panel_id_by_ax[id(ax)]
+                else:
+                    bbox = None
+                    if renderer is not None:
+                        try:
+                            bbox = _norm_bbox_from_window(lg.get_window_extent(renderer), figure.bbox)
+                        except Exception:
+                            bbox = None
+                    pid = _nearest_panel_id(bbox or _axes_norm_bbox(ax), panel_infos)
+                inst_id = _unique_id(seen_ids, f"legend:{pid}")
+                instances.append((inst_id, pid, lg, ax))
+        elif ax.get_gid() in _LEGEND_AXES_GIDS:
+            pid = panel_id_by_ax.get(id(ax)) or _nearest_panel_id(_axes_norm_bbox(ax), panel_infos)
+            inst_id = _unique_id(seen_ids, f"legend:{pid}")
+            instances.append((inst_id, pid, None, ax))
+
+    return instances
 
 
-def _collect_gid_artists(figure: Figure, gid: str) -> list[Any]:
-    artists: list[Any] = []
+def _collect_colorbar_axes(
+    figure: Figure,
+    panel_id_by_ax: dict[int, str],
+    panel_infos: list[tuple[str, list[float]]],
+) -> list[tuple[str, str, Axes]]:
+    """收集每个 colorbar Axes，返回 `(id, panel_id, cax)`。"""
+    seen_ids: dict[str, int] = {}
+    items: list[tuple[str, str, Axes]] = []
     for ax in figure.axes:
-        for child in ax.get_children():
-            if getattr(child, "get_gid", lambda: None)() == gid:
-                artists.append(child)
-    return artists
+        gid = ax.get_gid() or ""
+        lbl = ax.get_label() or ""
+        cb_obj = getattr(ax, "_colorbar", None)
+        if gid in _COLORBAR_AXES_GIDS or lbl == "<colorbar>" or cb_obj is not None:
+            pid = panel_id_by_ax.get(id(ax))
+            if not pid and cb_obj is not None:
+                mappable_ax = getattr(getattr(cb_obj, "mappable", None), "axes", None)
+                if mappable_ax is not None:
+                    pid = panel_id_by_ax.get(id(mappable_ax))
+            if not pid:
+                pid = _nearest_panel_id(_axes_norm_bbox(ax), panel_infos)
+            inst_id = _unique_id(seen_ids, f"colorbar:{pid}")
+            items.append((inst_id, pid, ax))
+    return items
+
+
+def _find_colorbar_label_artist(cax: Axes) -> Text | None:
+    # Native fig.colorbar label
+    for axis_lbl in (cax.xaxis.label, cax.yaxis.label):
+        if axis_lbl is not None and axis_lbl.get_text().strip():
+            return axis_lbl
+    # add_continuous_colorbar places bold label text with gid="colorbar"
+    bold_texts = [
+        t for t in cax.texts
+        if t.get_text().strip() and str(t.get_fontweight()).lower() in {"bold", "heavy", "700", "800", "900"}
+    ]
+    if bold_texts:
+        return bold_texts[-1]
+    return None
+
+
+def _get_panel_title_override(figure: Figure, panel_id: str) -> Text | None:
+    target_gid = f"panel_title_override:{panel_id}"
+    for txt in figure.texts:
+        if txt.get_gid() == target_gid:
+            return txt
+    return None
+
+
+def _get_panel_title_artist(figure: Figure, panel_id: str, ax: Axes) -> tuple[Text | None, bool]:
+    override = _get_panel_title_override(figure, panel_id)
+    if override is not None:
+        return override, True
+    for candidate in (ax.title, getattr(ax, "_left_title", None), getattr(ax, "_right_title", None)):
+        if candidate is not None and candidate.get_text().strip():
+            return candidate, False
+    return None, False
 
 
 def _union_artist_win_bbox(artists: list[Any], renderer: Any, *, include_hidden: bool = False) -> Bbox | None:
@@ -468,42 +708,61 @@ def _union_artist_win_bbox(artists: list[Any], renderer: Any, *, include_hidden:
     return Bbox.union(bbs) if bbs else None
 
 
-def _translate_axes_artists(ax: Axes, artists: list[Any], dx_ax: float, dy_ax: float) -> None:
-    """将使用 `ax.transAxes` 的一组图元按 Axes 归一化增量平移。"""
-    if abs(dx_ax) < 1e-6 and abs(dy_ax) < 1e-6:
+def _transform_axes_artists(
+    ax: Axes,
+    artists: list[Any],
+    *,
+    src_center: tuple[float, float],
+    dst_center: tuple[float, float],
+    scale_x: float = 1.0,
+    scale_y: float = 1.0,
+) -> None:
+    """将使用 `ax.transAxes` 的一组图元按 Axes 归一化中心做平移与可选缩放。"""
+    sx0, sy0 = src_center
+    dx0, dy0 = dst_center
+    if abs(dx0 - sx0) < 1e-6 and abs(dy0 - sy0) < 1e-6 and abs(scale_x - 1.0) < 1e-3 and abs(scale_y - 1.0) < 1e-3:
         return
+
+    def _map_pt(x: float, y: float) -> tuple[float, float]:
+        return dx0 + (x - sx0) * scale_x, dy0 + (y - sy0) * scale_y
+
     for artist in artists:
         try:
             if isinstance(artist, Text):
                 px, py = artist.get_position()
-                artist.set_position((float(px) + dx_ax, float(py) + dy_ax))
+                artist.set_position(_map_pt(float(px), float(py)))
             elif isinstance(artist, Line2D):
                 xdata = artist.get_xdata()
                 ydata = artist.get_ydata()
-                artist.set_xdata([float(v) + dx_ax for v in xdata])
-                artist.set_ydata([float(v) + dy_ax for v in ydata])
+                mapped = [_map_pt(float(x), float(y)) for x, y in zip(xdata, ydata)]
+                artist.set_xdata([p[0] for p in mapped])
+                artist.set_ydata([p[1] for p in mapped])
             elif isinstance(artist, Rectangle):
                 rx, ry = artist.get_xy()
-                artist.set_xy((float(rx) + dx_ax, float(ry) + dy_ax))
+                mx, my = _map_pt(float(rx), float(ry))
+                artist.set_xy((mx, my))
+                artist.set_width(float(artist.get_width()) * scale_x)
+                artist.set_height(float(artist.get_height()) * scale_y)
             elif isinstance(artist, Ellipse):
                 cx, cy = artist.get_center()
-                artist.set_center((float(cx) + dx_ax, float(cy) + dy_ax))
+                artist.set_center(_map_pt(float(cx), float(cy)))
+                artist.set_width(float(artist.get_width()) * scale_x)
+                artist.set_height(float(artist.get_height()) * scale_y)
             elif isinstance(artist, MplPolygon):
                 xy = artist.get_xy()
-                artist.set_xy([[float(pt[0]) + dx_ax, float(pt[1]) + dy_ax] for pt in xy])
+                artist.set_xy([list(_map_pt(float(pt[0]), float(pt[1]))) for pt in xy])
         except Exception:
             continue
 
 
-def _reposition_gid_group(
+def _reposition_axes_gid_group(
     figure: Figure,
-    gid: str,
+    ax: Axes,
+    artists: list[Any],
     target_bbox: list[float] | None,
     *,
     visible: bool,
-    initial_bbox: list[float] | None = None,
 ) -> None:
-    artists = _collect_gid_artists(figure, gid)
     if not artists:
         return
     for artist in artists:
@@ -519,33 +778,118 @@ def _reposition_gid_group(
 
     cur_win = _union_artist_win_bbox(artists, renderer)
     cur_norm = _norm_bbox_from_window(cur_win, fig_bbox)
-    if cur_norm is None:
+    if cur_norm is None or not _bbox_diff_gt(cur_norm, target_bbox):
         return
-    if not _bbox_diff_gt(cur_norm, target_bbox):
-        return
+
+    pos = ax.get_position()
+    pw = max(float(pos.width), 1e-6)
+    ph = max(float(pos.height), 1e-6)
 
     cur_cx = 0.5 * (cur_norm[0] + cur_norm[2])
     cur_cy = 0.5 * (cur_norm[1] + cur_norm[3])
     tgt_cx = 0.5 * (target_bbox[0] + target_bbox[2])
     tgt_cy = 0.5 * (target_bbox[1] + target_bbox[3])
-    dx_fig = tgt_cx - cur_cx
-    dy_fig = tgt_cy - cur_cy
 
-    by_ax: dict[int, tuple[Axes, list[Any]]] = {}
-    for artist in artists:
-        ax = getattr(artist, "axes", None)
-        if ax is None:
-            continue
-        key = id(ax)
-        if key not in by_ax:
-            by_ax[key] = (ax, [])
-        by_ax[key][1].append(artist)
+    cur_w = max(cur_norm[2] - cur_norm[0], 1e-4)
+    cur_h = max(cur_norm[3] - cur_norm[1], 1e-4)
+    tgt_w = max(target_bbox[2] - target_bbox[0], 1e-4)
+    tgt_h = max(target_bbox[3] - target_bbox[1], 1e-4)
+    scale_x = tgt_w / cur_w if abs(tgt_w / cur_w - 1.0) > 0.15 else 1.0
+    scale_y = tgt_h / cur_h if abs(tgt_h / cur_h - 1.0) > 0.15 else 1.0
+    scale_x = max(0.35, min(3.0, scale_x))
+    scale_y = max(0.35, min(3.0, scale_y))
 
-    for ax, group in by_ax.values():
-        pos = ax.get_position()
-        pw = max(float(pos.width), 1e-6)
-        ph = max(float(pos.height), 1e-6)
-        _translate_axes_artists(ax, group, dx_fig / pw, dy_fig / ph)
+    src_ax_center = ((cur_cx - float(pos.x0)) / pw, (cur_cy - float(pos.y0)) / ph)
+    dst_ax_center = ((tgt_cx - float(pos.x0)) / pw, (tgt_cy - float(pos.y0)) / ph)
+    _transform_axes_artists(
+        ax,
+        artists,
+        src_center=src_ax_center,
+        dst_center=dst_ax_center,
+        scale_x=scale_x,
+        scale_y=scale_y,
+    )
+
+
+def _match_instance_spec(
+    specs: list[dict[str, Any]],
+    *,
+    inst_id: str,
+    panel_id: str,
+    idx: int,
+    total_actual: int,
+) -> dict[str, Any] | None:
+    if not specs:
+        return None
+    for s in specs:
+        if s.get("id") == inst_id:
+            return s
+    panel_matches = [s for s in specs if s.get("panel_id") == panel_id]
+    if len(panel_matches) == 1:
+        return panel_matches[0]
+    if idx < len(specs) and len(specs) == total_actual:
+        return specs[idx]
+    return None
+
+
+def _apply_reposition_panel_title(
+    figure: Figure,
+    ax: Axes,
+    panel_id: str,
+    title_artist: Text,
+    is_override: bool,
+    t_spec: dict[str, Any],
+    t_init: dict[str, Any],
+) -> None:
+    t_vis = bool(t_spec.get("visible", True))
+    t_text = str(t_spec.get("text", ""))
+    t_fs = float(t_spec.get("fontsize", title_artist.get_fontsize() or 12.0))
+    t_bbox = t_spec.get("bbox")
+    init_bbox = t_init.get("bbox")
+
+    # Detect if user explicitly moved bbox (compare against init bbox if available, else current window extent)
+    moved = _bbox_diff_gt(init_bbox, t_bbox) if (init_bbox and t_bbox) else False
+    if not moved and t_bbox and not is_override:
+        try:
+            figure.canvas.draw()
+            cur_norm = _norm_bbox_from_window(title_artist.get_window_extent(figure.canvas.get_renderer()), figure.bbox)
+            moved = _bbox_diff_gt(cur_norm, t_bbox, tol=0.015)
+        except Exception:
+            moved = False
+
+    if moved and t_bbox:
+        cx = 0.5 * (float(t_bbox[0]) + float(t_bbox[2]))
+        cy = 0.5 * (float(t_bbox[1]) + float(t_bbox[3]))
+        if is_override:
+            title_artist.set_text(t_text)
+            title_artist.set_fontsize(t_fs)
+            title_artist.set_position((cx, cy))
+            title_artist.set_visible(t_vis)
+        else:
+            title_artist.set_visible(False)
+            new_txt = figure.text(
+                cx,
+                cy,
+                t_text,
+                fontsize=t_fs,
+                fontweight=title_artist.get_fontweight(),
+                color=title_artist.get_color(),
+                fontfamily=title_artist.get_fontfamily(),
+                ha="center",
+                va="center",
+                visible=t_vis,
+                gid=f"panel_title_override:{panel_id}",
+            )
+            new_txt.set_transform(figure.transFigure)
+    else:
+        title_artist.set_visible(t_vis)
+        if t_text != "" or t_init.get("text"):
+            title_artist.set_text(t_text)
+        title_artist.set_fontsize(t_fs)
+        if is_override and t_bbox:
+            cx = 0.5 * (float(t_bbox[0]) + float(t_bbox[2]))
+            cy = 0.5 * (float(t_bbox[1]) + float(t_bbox[3]))
+            title_artist.set_position((cx, cy))
 
 
 def apply_layout_overrides_to_figure(
@@ -554,7 +898,7 @@ def apply_layout_overrides_to_figure(
     *,
     map_panels: tuple[Any, ...] = (),
 ) -> dict[str, Any] | None:
-    """将 `layout_spec` 中的元素覆盖项（位置、文本、字号、可见性）应用到 `Figure`。"""
+    """将 `layout_spec` 中的元素覆盖项（支持多联图按实例覆盖）应用到 `Figure`。"""
     active = spec if spec is not None else load_active_layout_spec()
     if active is None:
         return None
@@ -565,33 +909,34 @@ def apply_layout_overrides_to_figure(
     elems = active.get("elements") or {}
     init_elems = active.get("initial_elements") or elems
 
+    assigned_panels = _assign_panel_ids(map_panels)
+    panel_id_by_ax = {id(panel.axes): pid for pid, panel in assigned_panels}
+
     # 1. map_panels overrides
     panel_overrides = elems.get("map_panels") or []
-    init_panels = {
-        str(p.get("id") or p.get("name")): p for p in (init_elems.get("map_panels") or []) if isinstance(p, dict)
-    }
     by_id = {str(p.get("id") or p.get("name")): p for p in panel_overrides if isinstance(p, dict)}
     by_name = {str(p.get("name") or p.get("id")): p for p in panel_overrides if isinstance(p, dict)}
-    for idx, panel in enumerate(map_panels):
-        p_spec = by_id.get(panel.name) or by_name.get(panel.name)
-        if p_spec is None and len(map_panels) == 1 and len(panel_overrides) == 1:
+    for pid, panel in assigned_panels:
+        p_spec = by_id.get(pid) or by_name.get(panel.name)
+        if p_spec is None and len(assigned_panels) == 1 and len(panel_overrides) == 1:
             p_spec = panel_overrides[0]
         if p_spec is None:
             continue
-        p_init = init_panels.get(str(p_spec.get("id") or p_spec.get("name"))) or {}
         ax = panel.axes
         if "visible" in p_spec:
             ax.set_visible(bool(p_spec["visible"]))
         pb = p_spec.get("bbox")
         if pb and len(pb) == 4:
-            cur_pos = ax.get_position()
-            cur_norm = [_round4(cur_pos.x0), _round4(cur_pos.y0), _round4(cur_pos.x1), _round4(cur_pos.y1)]
+            cur_norm = _axes_norm_bbox(ax)
             if _bbox_diff_gt(cur_norm, pb):
                 w = max(float(pb[2]) - float(pb[0]), 0.01)
                 h = max(float(pb[3]) - float(pb[1]), 0.01)
+                ax.set_axes_locator(None)
                 ax.set_position([float(pb[0]), float(pb[1]), w, h])
 
-    # 2. title overrides
+    panel_infos = [(pid, _axes_norm_bbox(panel.axes)) for pid, panel in assigned_panels]
+
+    # 2. main title override
     t_spec = elems.get("title") or {}
     t_init = init_elems.get("title") or {}
     if t_spec:
@@ -626,92 +971,260 @@ def apply_layout_overrides_to_figure(
             if t_ha in _VALID_HA:
                 title_artist.set_ha(t_ha)
             if t_bbox and len(t_bbox) == 4:
-                is_fig_text = title_artist in figure.texts or title_artist is getattr(figure, "_suptitle", None)
-                if is_fig_text:
-                    tx = t_bbox[0] if t_ha == "left" else (t_bbox[2] if t_ha == "right" else 0.5 * (t_bbox[0] + t_bbox[2]))
-                    ty = 0.5 * (t_bbox[1] + t_bbox[3])
-                    title_artist.set_transform(figure.transFigure)
-                    title_artist.set_position((tx, ty))
-                    title_artist.set_va("center")
-                else:
-                    # Single-panel axes title: move relative to axes if bbox explicitly moved
-                    if _bbox_diff_gt(t_init.get("bbox"), t_bbox):
-                        ax = getattr(title_artist, "axes", None)
-                        if ax is not None:
-                            pos = ax.get_position()
-                            tx = t_bbox[0] if t_ha == "left" else (t_bbox[2] if t_ha == "right" else 0.5 * (t_bbox[0] + t_bbox[2]))
-                            ty = 0.5 * (t_bbox[1] + t_bbox[3])
-                            rel_x = (tx - float(pos.x0)) / max(float(pos.width), 1e-6)
-                            rel_y = (ty - float(pos.y0)) / max(float(pos.height), 1e-6)
-                            title_artist.set_position((rel_x, rel_y))
-                            title_artist.set_va("center")
+                tx = t_bbox[0] if t_ha == "left" else (t_bbox[2] if t_ha == "right" else 0.5 * (t_bbox[0] + t_bbox[2]))
+                ty = 0.5 * (t_bbox[1] + t_bbox[3])
+                title_artist.set_transform(figure.transFigure)
+                title_artist.set_position((tx, ty))
+                title_artist.set_va("center")
 
-    # 3. legend overrides
-    l_spec = elems.get("legend") or {}
-    l_init = init_elems.get("legend") or {}
-    if l_spec:
-        l_visible = bool(l_spec.get("visible", True))
-        l_title = str(l_spec.get("title", ""))
-        l_fontsize = float(l_spec.get("fontsize", 10.0))
-        l_bbox = l_spec.get("bbox")
-        leg, leg_ax = _find_legend_target(figure)
-        if leg is not None:
-            leg.set_visible(l_visible)
-            if l_title != "" and (l_title != l_init.get("title") or (leg.get_title() and l_title != leg.get_title().get_text())):
-                leg.set_title(l_title)
-            if "fontsize" in l_spec:
-                for txt in leg.get_texts():
-                    txt.set_fontsize(l_fontsize)
-            if l_bbox and len(l_bbox) == 4 and l_visible:
-                try:
-                    figure.canvas.draw()
-                    cur_norm = _norm_bbox_from_window(leg.get_window_extent(figure.canvas.get_renderer()), figure.bbox)
-                except Exception:
+    # 3. panel_titles overrides
+    pt_specs = elems.get("panel_titles") or []
+    pt_inits = {str(x.get("id")): x for x in (init_elems.get("panel_titles") or []) if isinstance(x, dict)}
+    if pt_specs:
+        for idx, (pid, panel) in enumerate(assigned_panels):
+            title_artist, is_override = _get_panel_title_artist(figure, pid, panel.axes)
+            if title_artist is None:
+                continue
+            pt_spec = _match_instance_spec(
+                pt_specs, inst_id=f"panel_title:{pid}", panel_id=pid, idx=idx, total_actual=len(assigned_panels)
+            )
+            if pt_spec is None:
+                continue
+            _apply_reposition_panel_title(
+                figure,
+                panel.axes,
+                pid,
+                title_artist,
+                is_override,
+                pt_spec,
+                pt_inits.get(str(pt_spec.get("id")), {}),
+            )
+
+    # 4. colorbars overrides
+    cb_specs = elems.get("colorbars") or []
+    if cb_specs:
+        cb_axes = _collect_colorbar_axes(figure, panel_id_by_ax, panel_infos)
+        for idx, (inst_id, pid, cax) in enumerate(cb_axes):
+            c_spec = _match_instance_spec(cb_specs, inst_id=inst_id, panel_id=pid, idx=idx, total_actual=len(cb_axes))
+            if c_spec is None:
+                continue
+            c_vis = bool(c_spec.get("visible", True))
+            cax.set_visible(c_vis)
+            cb = c_spec.get("bbox")
+            if cb and len(cb) == 4:
+                cur_norm = _axes_norm_bbox(cax)
+                if _bbox_diff_gt(cur_norm, cb):
+                    w = max(float(cb[2]) - float(cb[0]), 0.008)
+                    h = max(float(cb[3]) - float(cb[1]), 0.008)
+                    cax.set_axes_locator(None)
+                    cax.set_position([float(cb[0]), float(cb[1]), w, h])
+            lbl_artist = _find_colorbar_label_artist(cax)
+            if lbl_artist is not None:
+                if "label_text" in c_spec and c_spec["label_text"] is not None:
+                    new_lbl = str(c_spec["label_text"])
+                    if new_lbl != lbl_artist.get_text():
+                        lbl_artist.set_text(new_lbl)
+                if "fontsize" in c_spec:
+                    lbl_artist.set_fontsize(float(c_spec["fontsize"]))
+            elif "fontsize" in c_spec:
+                for txt in cax.texts:
+                    txt.set_fontsize(float(c_spec["fontsize"]))
+
+    # 5. legends overrides (per-instance array preferred; fallback to legacy singleton if edited or array empty)
+    try:
+        figure.canvas.draw()
+        renderer = figure.canvas.get_renderer()
+    except Exception:
+        renderer = None
+
+    def _prefer_singleton_override(arr_key: str, single_key: str) -> bool:
+        arr = elems.get(arr_key) or []
+        if not arr:
+            return True
+        if len(arr) == 1:
+            init_arr = init_elems.get(arr_key) or []
+            single = elems.get(single_key)
+            init_single = init_elems.get(single_key)
+            if bool(init_arr) and arr[0] == init_arr[0] and isinstance(single, dict) and isinstance(init_single, dict) and single != init_single:
+                return True
+        return False
+
+    leg_specs = elems.get("legends") or []
+    leg_instances = _collect_legend_instances(figure, panel_id_by_ax, panel_infos, renderer)
+    if leg_specs and not _prefer_singleton_override("legends", "legend"):
+        for idx, (inst_id, pid, leg, leg_ax) in enumerate(leg_instances):
+            l_spec = _match_instance_spec(
+                leg_specs, inst_id=inst_id, panel_id=pid, idx=idx, total_actual=len(leg_instances)
+            )
+            if l_spec is None:
+                continue
+            l_vis = bool(l_spec.get("visible", True))
+            l_title = str(l_spec.get("title", ""))
+            l_fs = float(l_spec.get("fontsize", 10.0))
+            l_bbox = l_spec.get("bbox")
+            if leg is not None:
+                leg.set_visible(l_vis)
+                if l_title != "" or (leg.get_title() and l_title != leg.get_title().get_text() and l_title == ""):
+                    if l_title != "":
+                        leg.set_title(l_title)
+                if "fontsize" in l_spec:
+                    for txt in leg.get_texts():
+                        txt.set_fontsize(l_fs)
+                if l_bbox and len(l_bbox) == 4 and l_vis:
                     cur_norm = None
-                if _bbox_diff_gt(cur_norm, l_bbox):
-                    cx = 0.5 * (float(l_bbox[0]) + float(l_bbox[2]))
-                    cy = 0.5 * (float(l_bbox[1]) + float(l_bbox[3]))
-                    leg.set_bbox_to_anchor((cx, cy), transform=figure.transFigure)
-                    leg._loc = 10  # center
-        elif leg_ax is not None:
-            leg_ax.set_visible(l_visible)
-            if l_bbox and len(l_bbox) == 4:
-                cur_pos = leg_ax.get_position()
-                cur_norm = [_round4(cur_pos.x0), _round4(cur_pos.y0), _round4(cur_pos.x1), _round4(cur_pos.y1)]
-                if _bbox_diff_gt(cur_norm, l_bbox):
-                    w = max(float(l_bbox[2]) - float(l_bbox[0]), 0.01)
-                    h = max(float(l_bbox[3]) - float(l_bbox[1]), 0.01)
-                    leg_ax.set_position([float(l_bbox[0]), float(l_bbox[1]), w, h])
+                    if renderer is not None:
+                        try:
+                            cur_norm = _norm_bbox_from_window(leg.get_window_extent(renderer), figure.bbox)
+                        except Exception:
+                            cur_norm = None
+                    if _bbox_diff_gt(cur_norm, l_bbox):
+                        cx = 0.5 * (float(l_bbox[0]) + float(l_bbox[2]))
+                        cy = 0.5 * (float(l_bbox[1]) + float(l_bbox[3]))
+                        leg.set_bbox_to_anchor((cx, cy), transform=figure.transFigure)
+                        leg._loc = 10  # center
+            elif leg_ax is not None:
+                leg_ax.set_visible(l_vis)
+                if l_bbox and len(l_bbox) == 4:
+                    cur_norm = _axes_norm_bbox(leg_ax)
+                    if _bbox_diff_gt(cur_norm, l_bbox):
+                        leg_ax.set_axes_locator(None)
+                        leg_ax.set_position([
+                            float(l_bbox[0]),
+                            float(l_bbox[1]),
+                            max(float(l_bbox[2]) - float(l_bbox[0]), 0.01),
+                            max(float(l_bbox[3]) - float(l_bbox[1]), 0.01),
+                        ])
+    else:
+        # Backward compatibility for old single-panel specs
+        l_spec = elems.get("legend") or {}
+        if l_spec and leg_instances:
+            _, _, leg, leg_ax = leg_instances[0]
+            l_vis = bool(l_spec.get("visible", True))
+            l_title = str(l_spec.get("title", ""))
+            l_fs = float(l_spec.get("fontsize", 10.0))
+            l_bbox = l_spec.get("bbox")
+            if leg is not None:
+                leg.set_visible(l_vis)
+                if l_title != "":
+                    leg.set_title(l_title)
+                if "fontsize" in l_spec:
+                    for txt in leg.get_texts():
+                        txt.set_fontsize(l_fs)
+                if l_bbox and len(l_bbox) == 4 and l_vis:
+                    cur_norm = None
+                    if renderer is not None:
+                        try:
+                            cur_norm = _norm_bbox_from_window(leg.get_window_extent(renderer), figure.bbox)
+                        except Exception:
+                            cur_norm = None
+                    if _bbox_diff_gt(cur_norm, l_bbox):
+                        cx = 0.5 * (float(l_bbox[0]) + float(l_bbox[2]))
+                        cy = 0.5 * (float(l_bbox[1]) + float(l_bbox[3]))
+                        leg.set_bbox_to_anchor((cx, cy), transform=figure.transFigure)
+                        leg._loc = 10
+            elif leg_ax is not None:
+                leg_ax.set_visible(l_vis)
+                if l_bbox and len(l_bbox) == 4:
+                    cur_norm = _axes_norm_bbox(leg_ax)
+                    if _bbox_diff_gt(cur_norm, l_bbox):
+                        leg_ax.set_axes_locator(None)
+                        leg_ax.set_position([
+                            float(l_bbox[0]),
+                            float(l_bbox[1]),
+                            max(float(l_bbox[2]) - float(l_bbox[0]), 0.01),
+                            max(float(l_bbox[3]) - float(l_bbox[1]), 0.01),
+                        ])
 
-    # 4. scale_bar & north_arrow overrides
-    sb_spec = elems.get("scale_bar") or {}
-    sb_init = init_elems.get("scale_bar") or {}
-    if sb_spec:
-        if sb_spec.get("style"):
-            meta["scale_style"] = sb_spec["style"]
-        _reposition_gid_group(
-            figure,
-            "scalebar",
-            sb_spec.get("bbox"),
-            visible=bool(sb_spec.get("visible", True)),
-            initial_bbox=sb_init.get("bbox"),
-        )
+    # 6. scale_bars overrides (per-panel instance)
+    sb_specs = elems.get("scale_bars") or []
+    sb_groups = _collect_gid_groups_by_axes(figure, "scalebar", panel_id_by_ax)
+    if sb_specs and not _prefer_singleton_override("scale_bars", "scale_bar"):
+        seen_sb: dict[str, int] = {}
+        for idx, (pid, ax, artists) in enumerate(sb_groups):
+            inst_id = _unique_id(seen_sb, f"scale_bar:{pid}")
+            sb_spec = _match_instance_spec(sb_specs, inst_id=inst_id, panel_id=pid, idx=idx, total_actual=len(sb_groups))
+            if sb_spec is None:
+                continue
+            if sb_spec.get("style"):
+                meta.setdefault("panel_scale_styles", {})[pid] = sb_spec["style"]
+                meta.setdefault("panel_scale_styles_by_ax", {})[id(ax)] = sb_spec["style"]
+            _reposition_axes_gid_group(
+                figure,
+                ax,
+                artists,
+                sb_spec.get("bbox"),
+                visible=bool(sb_spec.get("visible", True)) and str(sb_spec.get("style", "")).lower() != "none",
+            )
+    else:
+        # Backward compatibility for old single-panel specs
+        sb_spec = elems.get("scale_bar") or {}
+        if sb_spec and sb_groups:
+            _, ax, artists = sb_groups[0]
+            if sb_spec.get("style"):
+                meta["scale_style"] = sb_spec["style"]
+                meta.setdefault("panel_scale_styles_by_ax", {})[id(ax)] = sb_spec["style"]
+            _reposition_axes_gid_group(
+                figure,
+                ax,
+                artists,
+                sb_spec.get("bbox"),
+                visible=bool(sb_spec.get("visible", True)) and str(sb_spec.get("style", "")).lower() != "none",
+            )
 
-    na_spec = elems.get("north_arrow") or {}
-    na_init = init_elems.get("north_arrow") or {}
-    if na_spec:
-        if na_spec.get("style"):
-            meta["north_style"] = na_spec["style"]
-        _reposition_gid_group(
-            figure,
-            "north_arrow",
-            na_spec.get("bbox"),
-            visible=bool(na_spec.get("visible", True)),
-            initial_bbox=na_init.get("bbox"),
-        )
+    # 7. north_arrows overrides (per-panel instance)
+    na_specs = elems.get("north_arrows") or []
+    na_groups = _collect_gid_groups_by_axes(figure, "north_arrow", panel_id_by_ax)
+    if na_specs and not _prefer_singleton_override("north_arrows", "north_arrow"):
+        seen_na: dict[str, int] = {}
+        for idx, (pid, ax, artists) in enumerate(na_groups):
+            inst_id = _unique_id(seen_na, f"north_arrow:{pid}")
+            na_spec = _match_instance_spec(na_specs, inst_id=inst_id, panel_id=pid, idx=idx, total_actual=len(na_groups))
+            if na_spec is None:
+                continue
+            if na_spec.get("style"):
+                meta.setdefault("panel_north_styles", {})[pid] = na_spec["style"]
+                meta.setdefault("panel_north_styles_by_ax", {})[id(ax)] = na_spec["style"]
+            _reposition_axes_gid_group(
+                figure,
+                ax,
+                artists,
+                na_spec.get("bbox"),
+                visible=bool(na_spec.get("visible", True)) and str(na_spec.get("style", "")).lower() != "none",
+            )
+    else:
+        na_spec = elems.get("north_arrow") or {}
+        if na_spec and na_groups:
+            _, ax, artists = na_groups[0]
+            if na_spec.get("style"):
+                meta["north_style"] = na_spec["style"]
+                meta.setdefault("panel_north_styles_by_ax", {})[id(ax)] = na_spec["style"]
+            _reposition_axes_gid_group(
+                figure,
+                ax,
+                artists,
+                na_spec.get("bbox"),
+                visible=bool(na_spec.get("visible", True)) and str(na_spec.get("style", "")).lower() != "none",
+            )
 
     meta["overrides_applied"] = True
     return active
+
+
+def _merge_hidden_instances(
+    collected: list[dict[str, Any]],
+    prev_list: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """当某些实例因 `visible=False` 在重绘脚本中被跳过未生成时，从 `existing_spec` 保留其元数据与位置。"""
+    existing_ids = {item["id"] for item in collected}
+    merged = list(collected)
+    for prev in prev_list:
+        if not isinstance(prev, dict):
+            continue
+        pid = str(prev.get("id") or "")
+        if pid and pid not in existing_ids and prev.get("visible") is False:
+            merged.append(copy.deepcopy(prev))
+            existing_ids.add(pid)
+    return merged
 
 
 def extract_layout_spec_from_figure(
@@ -724,7 +1237,7 @@ def extract_layout_spec_from_figure(
     script_path: str | Path | None = None,
     existing_spec: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """从已完成 `draw()` 的 Matplotlib `Figure` 采集归一化元素边界框并构造 `layout_spec` 字典。"""
+    """从已完成 `draw()` 的 Matplotlib `Figure` 采集归一化元素边界框（多实例独立采集，严禁跨面板求并集）。"""
     width_in, height_in = map(float, figure.get_size_inches())
     fig_bbox = figure.bbox
     try:
@@ -736,7 +1249,29 @@ def extract_layout_spec_from_figure(
     prev_elems = (existing_spec or {}).get("elements") or {}
     prev_source = (existing_spec or {}).get("source") or {}
 
-    # 1. title
+    assigned_panels = _assign_panel_ids(map_panels)
+    panel_id_by_ax = {id(panel.axes): pid for pid, panel in assigned_panels}
+
+    # 1. map_panels
+    panel_entries: list[dict[str, Any]] = []
+    panel_infos: list[tuple[str, list[float]]] = []
+    for pid, panel in assigned_panels:
+        ax = panel.axes
+        bbox = _axes_norm_bbox(ax)
+        xlim = ax.get_xlim()
+        ylim = ax.get_ylim()
+        extent = [float(xlim[0]), float(ylim[0]), float(xlim[1]), float(ylim[1])]
+        panel_entries.append({
+            "id": pid,
+            "name": str(panel.name),
+            "bbox": bbox,
+            "crs": str(panel.crs or ""),
+            "extent": extent,
+            "visible": bool(ax.get_visible()),
+        })
+        panel_infos.append((pid, bbox))
+
+    # 2. main title
     prev_title = prev_elems.get("title") or {}
     title_artist = _find_title_artist(figure, map_panels)
     if title_artist is not None:
@@ -759,115 +1294,201 @@ def extract_layout_spec_from_figure(
     else:
         title_entry = copy.deepcopy(prev_title) if prev_title else copy.deepcopy(default_elements()["title"])
 
-    # 2. legend
-    prev_legend = prev_elems.get("legend") or {}
-    leg, leg_ax = _find_legend_target(figure)
-    if leg is not None:
-        l_vis = bool(leg.get_visible())
-        l_win = None
+    # 3. panel_titles (one per panel with non-empty title or override)
+    prev_pt_map = {str(x.get("id")): x for x in (prev_elems.get("panel_titles") or []) if isinstance(x, dict)}
+    panel_titles: list[dict[str, Any]] = []
+    for pid, panel in assigned_panels:
+        artist, _ = _get_panel_title_artist(figure, pid, panel.axes)
+        inst_id = f"panel_title:{pid}"
+        prev_pt = prev_pt_map.get(inst_id) or {}
+        if artist is None:
+            continue
+        vis = bool(artist.get_visible())
+        win = None
         if renderer is not None:
             try:
-                l_win = leg.get_window_extent(renderer)
+                win = artist.get_window_extent(renderer)
             except Exception:
-                l_win = None
-        l_bbox = _norm_bbox_from_window(l_win, fig_bbox) if l_vis else (prev_legend.get("bbox") or _norm_bbox_from_window(l_win, fig_bbox))
-        l_title = leg.get_title().get_text() if leg.get_title() else ""
-        l_texts = leg.get_texts()
-        l_fs = float(l_texts[0].get_fontsize()) if l_texts else float(prev_legend.get("fontsize", 10.0))
-        legend_entry = {
-            "bbox": l_bbox,
+                win = None
+        bbox = _norm_bbox_from_window(win, fig_bbox) if vis else (prev_pt.get("bbox") or _norm_bbox_from_window(win, fig_bbox))
+        panel_titles.append({
+            "id": inst_id,
+            "panel_id": pid,
+            "label": f"子图标题 · {pid}",
+            "bbox": bbox,
+            "text": str(artist.get_text() or ""),
+            "fontsize": round(float(artist.get_fontsize() or 12.0), 2),
+            "visible": vis,
+        })
+    panel_titles = _merge_hidden_instances(panel_titles, prev_elems.get("panel_titles") or [])
+
+    # 4. colorbars (independent colorbar axes)
+    prev_cb_map = {str(x.get("id")): x for x in (prev_elems.get("colorbars") or []) if isinstance(x, dict)}
+    colorbars: list[dict[str, Any]] = []
+    for inst_id, pid, cax in _collect_colorbar_axes(figure, panel_id_by_ax, panel_infos):
+        prev_cb = prev_cb_map.get(inst_id) or {}
+        vis = bool(cax.get_visible())
+        bbox = _axes_norm_bbox(cax) if vis else (prev_cb.get("bbox") or _axes_norm_bbox(cax))
+        lbl_artist = _find_colorbar_label_artist(cax)
+        label_text = str(lbl_artist.get_text()) if lbl_artist is not None else str(prev_cb.get("label_text", ""))
+        fontsize = round(
+            float(lbl_artist.get_fontsize()) if lbl_artist is not None else float(prev_cb.get("fontsize", 10.0)),
+            2,
+        )
+        colorbars.append({
+            "id": inst_id,
+            "panel_id": pid,
+            "label": f"色条 · {pid}",
+            "bbox": bbox,
+            "label_text": label_text,
+            "fontsize": fontsize,
+            "visible": vis,
+        })
+    colorbars = _merge_hidden_instances(colorbars, prev_elems.get("colorbars") or [])
+
+    # 5. legends (independent per Legend / dedicated legend axes)
+    prev_leg_map = {str(x.get("id")): x for x in (prev_elems.get("legends") or []) if isinstance(x, dict)}
+    legends: list[dict[str, Any]] = []
+    for inst_id, pid, leg, leg_ax in _collect_legend_instances(figure, panel_id_by_ax, panel_infos, renderer):
+        prev_lg = prev_leg_map.get(inst_id) or {}
+        if leg is not None:
+            vis = bool(leg.get_visible())
+            win = None
+            if renderer is not None:
+                try:
+                    win = leg.get_window_extent(renderer)
+                except Exception:
+                    win = None
+            bbox = _norm_bbox_from_window(win, fig_bbox) if vis else (prev_lg.get("bbox") or _norm_bbox_from_window(win, fig_bbox))
+            l_title = leg.get_title().get_text() if leg.get_title() else ""
+            l_texts = leg.get_texts()
+            l_fs = float(l_texts[0].get_fontsize()) if l_texts else float(prev_lg.get("fontsize", 10.0))
+        else:
+            assert leg_ax is not None
+            vis = bool(leg_ax.get_visible())
+            bbox = _axes_norm_bbox(leg_ax) if vis else (prev_lg.get("bbox") or _axes_norm_bbox(leg_ax))
+            l_title = str(prev_lg.get("title", ""))
+            l_fs = float(prev_lg.get("fontsize", 10.0))
+        legends.append({
+            "id": inst_id,
+            "panel_id": pid,
+            "label": f"图例 · {pid}",
+            "bbox": bbox,
             "title": str(l_title or ""),
             "fontsize": round(l_fs, 2),
-            "visible": l_vis,
-        }
-    elif leg_ax is not None:
-        l_vis = bool(leg_ax.get_visible())
-        pos = leg_ax.get_position()
-        l_bbox = [_round4(_clamp01(pos.x0)), _round4(_clamp01(pos.y0)), _round4(_clamp01(pos.x1)), _round4(_clamp01(pos.y1))]
-        if not l_vis and prev_legend.get("bbox"):
-            l_bbox = prev_legend["bbox"]
-        legend_entry = {
-            "bbox": l_bbox,
-            "title": str(prev_legend.get("title", "")),
-            "fontsize": round(float(prev_legend.get("fontsize", 10.0)), 2),
-            "visible": l_vis,
-        }
-    else:
-        legend_entry = copy.deepcopy(prev_legend) if prev_legend else copy.deepcopy(default_elements()["legend"])
-
-    # 3. scale_bar
-    prev_sb = prev_elems.get("scale_bar") or {}
-    sb_artists = _collect_gid_artists(figure, "scalebar")
-    sb_style = str(meta.get("scale_style") or prev_sb.get("style") or "cartographic").strip().lower()
-    if sb_style not in _VALID_SCALE_STYLES:
-        sb_style = "cartographic"
-    if sb_artists:
-        sb_vis = any(a.get_visible() for a in sb_artists)
-        sb_win = _union_artist_win_bbox(sb_artists, renderer, include_hidden=not sb_vis) if renderer is not None else None
-        sb_bbox = _norm_bbox_from_window(sb_win, fig_bbox) if sb_vis else (prev_sb.get("bbox") or _norm_bbox_from_window(sb_win, fig_bbox))
-        sb_entry = {"bbox": sb_bbox, "style": sb_style, "visible": sb_vis}
-    else:
-        sb_entry = {
-            "bbox": prev_sb.get("bbox"),
-            "style": sb_style,
-            "visible": bool(prev_sb.get("visible", False)),
-        }
-
-    # 4. north_arrow
-    prev_na = prev_elems.get("north_arrow") or {}
-    na_artists = _collect_gid_artists(figure, "north_arrow")
-    na_style = str(meta.get("north_style") or prev_na.get("style") or "compass_star").strip().lower()
-    if na_style not in _VALID_NORTH_STYLES:
-        na_style = "compass_star"
-    if na_artists:
-        na_vis = any(a.get_visible() for a in na_artists)
-        na_win = _union_artist_win_bbox(na_artists, renderer, include_hidden=not na_vis) if renderer is not None else None
-        na_bbox = _norm_bbox_from_window(na_win, fig_bbox) if na_vis else (prev_na.get("bbox") or _norm_bbox_from_window(na_win, fig_bbox))
-        na_entry = {"bbox": na_bbox, "style": na_style, "visible": na_vis}
-    else:
-        na_entry = {
-            "bbox": prev_na.get("bbox"),
-            "style": na_style,
-            "visible": bool(prev_na.get("visible", False)),
-        }
-
-    # 5. map_panels
-    seen_ids: dict[str, int] = {}
-    panel_entries: list[dict[str, Any]] = []
-    for panel in map_panels:
-        ax = panel.axes
-        base_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(panel.name)).strip("_") or "panel"
-        count = seen_ids.get(base_id, 0) + 1
-        seen_ids[base_id] = count
-        pid = base_id if count == 1 else f"{base_id}_{count}"
-        pos = ax.get_position()
-        bbox = [
-            _round4(_clamp01(pos.x0)),
-            _round4(_clamp01(pos.y0)),
-            _round4(_clamp01(pos.x1)),
-            _round4(_clamp01(pos.y1)),
-        ]
-        if bbox[0] > bbox[2]:
-            bbox[0], bbox[2] = bbox[2], bbox[0]
-        if bbox[1] > bbox[3]:
-            bbox[1], bbox[3] = bbox[3], bbox[1]
-        xlim = ax.get_xlim()
-        ylim = ax.get_ylim()
-        extent = [float(xlim[0]), float(ylim[0]), float(xlim[1]), float(ylim[1])]
-        panel_entries.append({
-            "id": pid,
-            "name": str(panel.name),
-            "bbox": bbox,
-            "crs": str(panel.crs or ""),
-            "extent": extent,
-            "visible": bool(ax.get_visible()),
+            "visible": vis,
         })
+    legends = _merge_hidden_instances(legends, prev_elems.get("legends") or [])
+
+    # 6. scale_bars (per panel/axes — NEVER union across panels!)
+    prev_sb_map = {str(x.get("id")): x for x in (prev_elems.get("scale_bars") or []) if isinstance(x, dict)}
+    panel_scale_styles = meta.get("panel_scale_styles") or {}
+    panel_scale_styles_by_ax = meta.get("panel_scale_styles_by_ax") or {}
+    default_sb_style = str(meta.get("scale_style") or (prev_elems.get("scale_bar") or {}).get("style") or "cartographic").strip().lower()
+    if default_sb_style not in _VALID_SCALE_STYLES:
+        default_sb_style = "cartographic"
+    scale_bars: list[dict[str, Any]] = []
+    seen_sb_ids: dict[str, int] = {}
+    for pid, ax_obj, artists in _collect_gid_groups_by_axes(figure, "scalebar", panel_id_by_ax):
+        inst_id = _unique_id(seen_sb_ids, f"scale_bar:{pid}")
+        prev_sb = prev_sb_map.get(inst_id) or {}
+        vis = any(a.get_visible() for a in artists)
+        win = _union_artist_win_bbox(artists, renderer, include_hidden=not vis) if renderer is not None else None
+        bbox = _norm_bbox_from_window(win, fig_bbox) if vis else (prev_sb.get("bbox") or _norm_bbox_from_window(win, fig_bbox))
+        st = str(panel_scale_styles_by_ax.get(id(ax_obj)) or panel_scale_styles.get(pid) or prev_sb.get("style") or default_sb_style).strip().lower()
+        if st not in _VALID_SCALE_STYLES:
+            st = "cartographic"
+        scale_bars.append({
+            "id": inst_id,
+            "panel_id": pid,
+            "label": f"比例尺 · {pid}",
+            "bbox": bbox,
+            "style": st,
+            "visible": vis,
+        })
+    scale_bars = _merge_hidden_instances(scale_bars, prev_elems.get("scale_bars") or [])
+
+    # 7. north_arrows (per panel/axes — NEVER union across panels!)
+    prev_na_map = {str(x.get("id")): x for x in (prev_elems.get("north_arrows") or []) if isinstance(x, dict)}
+    panel_north_styles = meta.get("panel_north_styles") or {}
+    panel_north_styles_by_ax = meta.get("panel_north_styles_by_ax") or {}
+    default_na_style = str(meta.get("north_style") or (prev_elems.get("north_arrow") or {}).get("style") or "compass_star").strip().lower()
+    if default_na_style not in _VALID_NORTH_STYLES:
+        default_na_style = "compass_star"
+    north_arrows: list[dict[str, Any]] = []
+    seen_na_ids: dict[str, int] = {}
+    for pid, ax_obj, artists in _collect_gid_groups_by_axes(figure, "north_arrow", panel_id_by_ax):
+        inst_id = _unique_id(seen_na_ids, f"north_arrow:{pid}")
+        prev_na = prev_na_map.get(inst_id) or {}
+        vis = any(a.get_visible() for a in artists)
+        win = _union_artist_win_bbox(artists, renderer, include_hidden=not vis) if renderer is not None else None
+        bbox = _norm_bbox_from_window(win, fig_bbox) if vis else (prev_na.get("bbox") or _norm_bbox_from_window(win, fig_bbox))
+        st = str(panel_north_styles_by_ax.get(id(ax_obj)) or panel_north_styles.get(pid) or prev_na.get("style") or default_na_style).strip().lower()
+        if st not in _VALID_NORTH_STYLES:
+            st = "compass_star"
+        north_arrows.append({
+            "id": inst_id,
+            "panel_id": pid,
+            "label": f"指北针 · {pid}",
+            "bbox": bbox,
+            "style": st,
+            "visible": vis,
+        })
+    north_arrows = _merge_hidden_instances(north_arrows, prev_elems.get("north_arrows") or [])
+
+    # Backward-compatible singleton summaries mirrored from first instance
+    if legends:
+        first_l = legends[0]
+        legend_entry = {
+            "bbox": first_l["bbox"],
+            "title": first_l["title"],
+            "fontsize": first_l["fontsize"],
+            "visible": first_l["visible"],
+        }
+    else:
+        prev_leg_singleton = prev_elems.get("legend") or {}
+        legend_entry = copy.deepcopy(prev_leg_singleton) if prev_leg_singleton else copy.deepcopy(default_elements()["legend"])
+
+    if scale_bars:
+        first_sb = scale_bars[0]
+        sb_entry = {
+            "bbox": first_sb["bbox"],
+            "style": first_sb["style"],
+            "visible": first_sb["visible"],
+        }
+    else:
+        prev_sb_singleton = prev_elems.get("scale_bar") or {}
+        sb_entry = {
+            "bbox": prev_sb_singleton.get("bbox"),
+            "style": default_sb_style,
+            "visible": bool(prev_sb_singleton.get("visible", False)),
+        }
+
+    if north_arrows:
+        first_na = north_arrows[0]
+        na_entry = {
+            "bbox": first_na["bbox"],
+            "style": first_na["style"],
+            "visible": first_na["visible"],
+        }
+    else:
+        prev_na_singleton = prev_elems.get("north_arrow") or {}
+        na_entry = {
+            "bbox": prev_na_singleton.get("bbox"),
+            "style": default_na_style,
+            "visible": bool(prev_na_singleton.get("visible", False)),
+        }
 
     elements: dict[str, Any] = {
         "title": title_entry,
         "legend": legend_entry,
         "scale_bar": sb_entry,
         "north_arrow": na_entry,
+        "scale_bars": scale_bars,
+        "north_arrows": north_arrows,
+        "legends": legends,
+        "colorbars": colorbars,
+        "panel_titles": panel_titles,
         "map_panels": panel_entries,
     }
 
