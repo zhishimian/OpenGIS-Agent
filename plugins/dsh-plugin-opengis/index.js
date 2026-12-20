@@ -30,6 +30,13 @@ export function buildCordisPatch({
 } = {}) {
   return [
     {
+      id: "skill-filesystem",
+      name: "@deepseek-ai/dsh-skill-filesystem",
+      config: {
+        customSkillDirs: [skillsDir],
+      },
+    },
+    {
       insert: [
         {
           id: "opengis-mcp",
@@ -46,13 +53,6 @@ export function buildCordisPatch({
             ],
           },
         },
-        {
-          id: "opengis-skills-fs",
-          name: "@deepseek-ai/dsh-skill-filesystem",
-          config: {
-            path: skillsDir,
-          },
-        },
       ],
     },
   ];
@@ -63,7 +63,7 @@ export function buildCordisPatch({
  */
 export function apply(ctx, config = {}) {
   const logger = ctx?.logger?.("opengis") ?? console;
-  const entries = buildCordisPatch(config)[0].insert;
+  const entries = buildCordisPatch(config);
   if (typeof ctx?.plugin === "function") {
     logger.info?.("OpenGIS plugin initialized; MCP client & skills metadata prepared.");
   }

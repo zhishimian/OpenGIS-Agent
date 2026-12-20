@@ -1,6 +1,11 @@
 # OpenGIS-Agent Cordis Patch for DeepSeek Harness (`dsh`)
 # 配置位置：~/.dsh/cordis.patch.yml（由 plugin_installer --host dsh 自动写入绝对路径）
 
+- id: skill-filesystem
+  name: '@deepseek-ai/dsh-skill-filesystem'
+  config:
+    customSkillDirs:
+      - '~/.dsh/skills'
 - insert:
   - id: opengis-mcp
     name: '@deepseek-ai/dsh-mcp-client'
@@ -13,7 +18,3 @@
         - 'gis_agent.adapters.harness_mcp'
         - '--project'
         - '.'
-  - id: opengis-skills-fs
-    name: '@deepseek-ai/dsh-skill-filesystem'
-    config:
-      path: ~/.dsh/skills

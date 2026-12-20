@@ -34,6 +34,7 @@ from gis_agent.prompts import render_prompt
 from gis_agent.runtime.probe import runtime_capabilities
 from gis_agent.skills import skill_index
 from gis_agent.tools.arcgis_tool import make_arcgis_tools
+from gis_agent.tools.data_fetcher import make_data_fetcher_tool
 from gis_agent.tools.base import Tool
 from gis_agent.tools.files import make_file_tools
 from gis_agent.tools.history import make_history_tool
@@ -275,6 +276,7 @@ class AgentFactory:
             *planning,
             make_session_tool(store),
             make_history_tool(history),
+            make_data_fetcher_tool(self.config.output_root / "_data_cache"),
             *(extra_tools or []),
         ]
         if self.config.model.supports_images:

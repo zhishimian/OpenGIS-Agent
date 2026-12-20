@@ -26,5 +26,6 @@
   {"id":"en-kriging-cv", "prompt":"Interpolate air-quality stations with Ordinary Kriging and tune variogram parameters using spatial blocks.", "expected":["gis-spatial-statistics","gis-verification"], "reason":"Geostatistical interpolation and spatial CV leakage prevention."},
   {"id":"zh-savi-scale", "prompt":"对未定标的整型卫星波段对齐网格并计算 SAVI 植被指数与分区均值。", "expected":["gis-raster-and-imagery"], "reason":"Grid snapping and non-scale-invariant SAVI radiometric scaling."},
   {"id":"en-color-design", "prompt":"Customize a publication terrain DEM palette and multi-layer bivariate color scheme for the study area map.", "expected":["gis-cartography","gis-color-design"], "reason":"Custom thematic and bivariate cartographic color styling."},
-  {"id":"en-env-setup", "prompt":"Check whether QGIS, ArcGIS Pro, and GeoPython packages are installed and help me configure the missing GIS runtime.", "expected":["gis-environment-setup"], "reason":"Environment readiness diagnosis and one-round GIS engine setup guidance."}
+  {"id":"en-env-setup", "prompt":"Check whether QGIS, ArcGIS Pro, and GeoPython packages are installed and help me configure the missing GIS runtime.", "expected":["gis-environment-setup"], "reason":"Environment readiness diagnosis and one-round GIS engine setup guidance."},
+  {"id":"zh-data-fetch", "prompt":"不用本地文件，直接帮我画一幅江苏省各市边界与南京市医院 POI 分布图。", "expected":["gis-data-fetching","gis-cartography"], "reason":"Missing local files triggers fetch_gis_data auto-discovery paired with cartography."}
 ]

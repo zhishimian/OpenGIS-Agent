@@ -123,6 +123,11 @@ def install_for_host(
         skills_dst = base / "skills"
         actions.extend(_sync_skill_dirs(skills_src, skills_dst, dry_run=dry_run))
         patch_text = "\n".join([
+            "- id: skill-filesystem",
+            "  name: '@deepseek-ai/dsh-skill-filesystem'",
+            "  config:",
+            "    customSkillDirs:",
+            f"      - {json.dumps(str(skills_dst))}",
             "- insert:",
             "  - id: opengis-mcp",
             "    name: '@deepseek-ai/dsh-mcp-client'",
@@ -135,10 +140,6 @@ def install_for_host(
             "        - 'gis_agent.adapters.harness_mcp'",
             "        - '--project'",
             f"        - {json.dumps(str(root))}",
-            "  - id: opengis-skills-fs",
-            "    name: '@deepseek-ai/dsh-skill-filesystem'",
-            "    config:",
-            f"      path: {json.dumps(str(skills_dst))}",
             "",
         ])
         patch_file = base / "opengis.cordis.patch.yml"

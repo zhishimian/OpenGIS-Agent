@@ -4,7 +4,7 @@
 
 **A Verifiable Geospatial Coding, Publication-Grade Cartography & Human-in-the-Loop Visual Agent**
 
-[[https://img.shields.io/github/v/release/zhishimian/OpenGIS-Agent?color=1c60a6]](https://github.com/zhishimian/OpenGIS-Agent/releases/latest)
+[![Version](https://img.shields.io/github/v/release/zhishimian/OpenGIS-Agent?color=1c60a6)](https://github.com/zhishimian/OpenGIS-Agent/releases/latest)
 [![Python](https://img.shields.io/badge/python-3.11%2B-3776ab.svg)](pyproject.toml)
 [![QGIS & GeoPandas](https://img.shields.io/badge/backends-GeoPandas%20%7C%20Rasterio%20%7C%20PyQGIS-589632.svg)](gis_agent/skills/gis-data-io-and-staging/SKILL.md)
 [![Studio Desktop](https://img.shields.io/badge/Studio-React%20%2B%20MapLibre%20%2B%20Tauri-0ea5e9.svg)](CONTRIBUTION_AND_NEXT_STEPS.md)

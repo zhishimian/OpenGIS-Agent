@@ -1,6 +1,6 @@
 # dsh-plugin-opengis
 
-DeepSeek Harness (`dsh`) companion package for **OpenGIS-Agent** — adds deterministic geospatial MCP tools (GeoPython, QGIS, ArcGIS Pro), publication-grade cartography layout verification, and 9 domain GIS skills including guided environment diagnostics (`gis-environment-setup`).
+DeepSeek Harness (`dsh`) companion package for **OpenGIS-Agent** — adds deterministic geospatial MCP tools (`fetch_gis_data`, GeoPython, QGIS, ArcGIS Pro), publication-grade cartography layout verification, and 10 domain GIS skills including auto data fetching (`gis-data-fetching`) and guided environment diagnostics (`gis-environment-setup`).
 
 ## Prerequisites
 

@@ -70,6 +70,14 @@ const skillsDir = path.join(dshHome, "skills");
 const patchOut = path.join(dshHome, "opengis.cordis.patch.yml");
 const pyExe = detected?.executable ?? (process.platform === "win32" ? "python" : "python3");
 
+function probeUvx() {
+  const res = spawnSync("uvx", ["--version"], { encoding: "utf8", timeout: 8000 });
+  return res.status === 0;
+}
+
+const hasLocalGis = Boolean(detected?.modules?.gis_agent);
+const hasUvx = !hasLocalGis && probeUvx();
+
 console.log("=== OpenGIS-Agent for DeepSeek Harness (dsh) Setup ===");
 console.log(`Mode       : ${dryRun ? "dry-run (preview only; pass --write to apply)" : "write"}`);
 console.log(`Project    : ${projectDir}`);
@@ -82,6 +90,9 @@ if (!detected) {
   console.log(`Modules    : ${JSON.stringify(detected.modules)}`);
   console.log(`Engines    : ${JSON.stringify(detected.engines)}`);
 }
+if (!hasLocalGis) {
+  console.log(`uvx        : ${hasUvx ? "AVAILABLE (zero-clone MCP fallback enabled)" : "NOT FOUND (falling back to skills-only patch)"}`);
+}
 
 if (!detected?.modules?.gis_agent || !detected?.modules?.geopandas || !detected?.modules?.cartopy) {
   console.log("\n[Guided Remediation]");
@@ -92,26 +103,52 @@ if (!detected?.modules?.gis_agent || !detected?.modules?.geopandas || !detected?
   console.log("3. Optional desktop GIS: install QGIS or ArcGIS Pro (set GIS_AGENT_QGIS_DIR / GIS_AGENT_ARCGIS_PRO_DIR if custom).");
 }
 
-const patchYaml = [
+const patchLines = [
   "# OpenGIS-Agent Cordis Patch for DeepSeek Harness (dsh)",
-  "- insert:",
-  "  - id: opengis-mcp",
-  "    name: '@deepseek-ai/dsh-mcp-client'",
-  "    config:",
-  "      serverName: opengis",
-  "      transport: stdio",
-  `      command: ${JSON.stringify(pyExe)}`,
-  "      args:",
-  "        - '-m'",
-  "        - 'gis_agent.adapters.harness_mcp'",
-  "        - '--project'",
-  `        - ${JSON.stringify(projectDir)}`,
-  "  - id: opengis-skills-fs",
-  "    name: '@deepseek-ai/dsh-skill-filesystem'",
-  "    config:",
-  `      path: ${JSON.stringify(skillsDir)}`,
-  "",
-].join("\n");
+  "- id: skill-filesystem",
+  "  name: '@deepseek-ai/dsh-skill-filesystem'",
+  "  config:",
+  "    customSkillDirs:",
+  `      - ${JSON.stringify(skillsDir)}`,
+];
+
+if (hasLocalGis) {
+  patchLines.push(
+    "- insert:",
+    "  - id: opengis-mcp",
+    "    name: '@deepseek-ai/dsh-mcp-client'",
+    "    config:",
+    "      serverName: opengis",
+    "      transport: stdio",
+    `      command: ${JSON.stringify(pyExe)}`,
+    "      args:",
+    "        - '-m'",
+    "        - 'gis_agent.adapters.harness_mcp'",
+    "        - '--project'",
+    `        - ${JSON.stringify(projectDir)}`,
+  );
+} else if (hasUvx) {
+  patchLines.push(
+    "- insert:",
+    "  - id: opengis-mcp",
+    "    name: '@deepseek-ai/dsh-mcp-client'",
+    "    config:",
+    "      serverName: opengis",
+    "      transport: stdio",
+    "      command: 'uvx'",
+    "      args:",
+    "        - '--from'",
+    "        - 'git+https://github.com/zhishimian/OpenGIS-Agent.git[geo]'",
+    "        - 'gis-agent-mcp'",
+    "        - '--project'",
+    `        - ${JSON.stringify(projectDir)}`,
+  );
+} else {
+  patchLines.push("# Skills-only mode: install uv + OpenGIS-Agent and re-run setup to enable MCP tools.");
+}
+
+patchLines.push("");
+const patchYaml = patchLines.join("\n");
 
 if (dryRun) {
   console.log(`\n[Preview Patch -> ${patchOut}]\n${patchYaml}`);
