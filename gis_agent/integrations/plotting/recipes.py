@@ -20,8 +20,87 @@ from gis_agent.integrations.plotting.chrome import (
     add_graticule_frame,
     add_scalebar_and_north,
 )
+from gis_agent.integrations.plotting.layout_spec import (
+    _bbox_diff_gt,
+    _get_figure_meta,
+    _reposition_gid_group,
+    load_active_layout_spec,
+)
 from gis_agent.integrations.plotting.palettes import GEO_COLORS
 from gis_agent.integrations.plotting.theme import apply_publication_theme
+
+
+def _apply_recipe_layout_spec(
+    fig: Figure,
+    panel_axes: dict[str, Axes],
+    *,
+    ax_legend: Axes | None = None,
+    ax_cbar: Axes | None = None,
+) -> None:
+    """若 `OPENGIS_LAYOUT_SPEC` 生效，则按 spec 覆盖骨架面板与图例槽位的位置/可见性及标题元信息。"""
+    spec = load_active_layout_spec()
+    if spec is None:
+        return
+    elems = spec.get("elements") or {}
+    panel_specs = elems.get("map_panels") or []
+    by_key: dict[str, dict[str, Any]] = {}
+    for item in panel_specs:
+        if not isinstance(item, dict):
+            continue
+        if item.get("id"):
+            by_key[str(item["id"])] = item
+        if item.get("name"):
+            by_key[str(item["name"])] = item
+
+    for name, ax in panel_axes.items():
+        if name == "legend":
+            continue
+        p_spec = by_key.get(name)
+        if p_spec is None and len(panel_axes) == 1 and len(panel_specs) == 1:
+            p_spec = panel_specs[0]
+        if p_spec is None:
+            continue
+        if "visible" in p_spec:
+            ax.set_visible(bool(p_spec["visible"]))
+        pb = p_spec.get("bbox")
+        if pb and len(pb) == 4:
+            cur = ax.get_position()
+            cur_norm = [round(float(cur.x0), 4), round(float(cur.y0), 4), round(float(cur.x1), 4), round(float(cur.y1), 4)]
+            if _bbox_diff_gt(cur_norm, pb):
+                ax.set_position([float(pb[0]), float(pb[1]), max(float(pb[2]) - float(pb[0]), 0.01), max(float(pb[3]) - float(pb[1]), 0.01)])
+
+    l_spec = elems.get("legend") or {}
+    target_leg_ax = ax_legend if ax_legend is not None else panel_axes.get("legend")
+    if target_leg_ax is not None and l_spec:
+        if "visible" in l_spec:
+            target_leg_ax.set_visible(bool(l_spec["visible"]))
+        lb = l_spec.get("bbox")
+        if lb and len(lb) == 4:
+            cur = target_leg_ax.get_position()
+            cur_norm = [round(float(cur.x0), 4), round(float(cur.y0), 4), round(float(cur.x1), 4), round(float(cur.y1), 4)]
+            if _bbox_diff_gt(cur_norm, lb):
+                target_leg_ax.set_position([float(lb[0]), float(lb[1]), max(float(lb[2]) - float(lb[0]), 0.01), max(float(lb[3]) - float(lb[1]), 0.01)])
+
+    t_spec = elems.get("title") or {}
+    if t_spec and t_spec.get("text"):
+        t_bbox = t_spec.get("bbox")
+        t_ha = str(t_spec.get("ha", "center")).strip().lower()
+        t_fs = float(t_spec.get("fontsize", 14.0))
+        t_vis = bool(t_spec.get("visible", True))
+        cx = 0.5 * (t_bbox[0] + t_bbox[2]) if t_bbox else 0.5
+        cy = 0.5 * (t_bbox[1] + t_bbox[3]) if t_bbox else 0.96
+        tx = t_bbox[0] if (t_bbox and t_ha == "left") else (t_bbox[2] if (t_bbox and t_ha == "right") else cx)
+        sup = fig.suptitle(str(t_spec["text"]), x=tx, y=cy, fontsize=t_fs, ha=t_ha, va="center")
+        sup.set_visible(t_vis)
+        sup.set_gid("figure_title")
+
+    meta = _get_figure_meta(fig)
+    if (elems.get("scale_bar") or {}).get("style"):
+        meta["scale_style"] = elems["scale_bar"]["style"]
+    if (elems.get("north_arrow") or {}).get("style"):
+        meta["north_style"] = elems["north_arrow"]["style"]
+    if ax_cbar is not None:
+        meta["has_cbar_ax"] = True
 
 
 @dataclass
@@ -199,6 +278,8 @@ def create_study_area_layout(
         if idx < len(labels) and labels[idx]:
             _stamp_panel_badge(ax, labels[idx], fontsize=badge_pt)
 
+    _apply_recipe_layout_spec(fig, panel_axes, ax_legend=ax_legend)
+
     return StudyAreaLayout(
         fig=fig,
         ax_macro=ax_macro,
@@ -316,6 +397,8 @@ def create_composite_layout(
     panel_axes: dict[str, Axes] = {"main": ax_map}
     for idx, sax in enumerate(stat_axes):
         panel_axes[f"stat_{idx + 1}"] = sax
+
+    _apply_recipe_layout_spec(fig, panel_axes, ax_legend=ax_legend, ax_cbar=ax_cbar)
 
     return CompositeLayout(
         fig=fig,
@@ -496,6 +579,8 @@ def create_thematic_layout(
         elif n_panels > 1:
             _stamp_panel_badge(ax, f"({chr(97 + idx)})", fontsize=badge_pt)
 
+    _apply_recipe_layout_spec(fig, panel_axes, ax_legend=ax_legend)
+
     return ThematicLayout(
         fig=fig,
         axes=axes,
@@ -539,19 +624,61 @@ def finalize_map_panel(
             step_deg=step_deg,
         )
 
+    meta = _get_figure_meta(ax.figure) if ax.figure is not None else {}
+    active_spec = load_active_layout_spec()
+    elems = (active_spec or {}).get("elements") or {}
+    sb_spec = elems.get("scale_bar") or {}
+    na_spec = elems.get("north_arrow") or {}
+
+    eff_scalebar = bool(scalebar)
+    eff_north = bool(north)
+    eff_scale_style = scale_style
+    eff_north_style = north_style
+    if active_spec is not None:
+        if sb_spec:
+            if eff_scalebar and sb_spec.get("visible") is False:
+                eff_scalebar = False
+            if sb_spec.get("style"):
+                eff_scale_style = str(sb_spec["style"])
+        if na_spec:
+            if eff_north and na_spec.get("visible") is False:
+                eff_north = False
+            if na_spec.get("style"):
+                eff_north_style = str(na_spec["style"])
+    meta["scale_style"] = eff_scale_style
+    meta["north_style"] = eff_north_style
+
     chrome_meta: dict[str, Any] | None = None
-    if scalebar or north:
+    if eff_scalebar or eff_north:
         chrome_meta = add_scalebar_and_north(
             ax,
             crs_units=crs_units,
             crs=crs,
             loc=loc,
-            scale=scalebar,
-            north=north,
+            scale=eff_scalebar,
+            north=eff_north,
             north_loc=north_loc,
-            scale_style=scale_style,
-            north_style=north_style,
+            scale_style=eff_scale_style,
+            north_style=eff_north_style,
         )
+        if active_spec is not None and ax.figure is not None:
+            init_elems = (active_spec.get("initial_elements") or elems)
+            if eff_scalebar and sb_spec.get("bbox"):
+                _reposition_gid_group(
+                    ax.figure,
+                    "scalebar",
+                    sb_spec.get("bbox"),
+                    visible=True,
+                    initial_bbox=(init_elems.get("scale_bar") or {}).get("bbox"),
+                )
+            if eff_north and na_spec.get("bbox"):
+                _reposition_gid_group(
+                    ax.figure,
+                    "north_arrow",
+                    na_spec.get("bbox"),
+                    visible=True,
+                    initial_bbox=(init_elems.get("north_arrow") or {}).get("bbox"),
+                )
 
     return {"graticule": grat_meta, "chrome": chrome_meta}
 
