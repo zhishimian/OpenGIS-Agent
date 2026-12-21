@@ -30,7 +30,7 @@
 | **独立桌面客户端（Windows / macOS）** | 零环境配置，图形化地图工作台直接交互 | [GitHub Releases](https://github.com/zhishimian/OpenGIS-Agent/releases/latest)（`setup.exe` / `portable.zip` / `arm64.dmg`） |
 | **QGIS 桌面插件** | 在 QGIS 界面内联动图层树、画布范围与 Agent | [GitHub Releases](https://github.com/zhishimian/OpenGIS-Agent/releases)（`opengis_agent_qgis_plugin_*.zip`） |
 | **主流 Code Agent 插件** | 在 Claude Code、Codex CLI、DeepSeek Harness (`dsh`) 中调用完整 MCP + Skills | `plugins/claude-code` / `plugins/codex` / `plugins/dsh` |
-| **独立 GIS Skills 技能包** | 仅安装 9 个开放标准 `SKILL.md` 领域技能（零 MCP 依赖，任意 Agent 通用） | [gis_agent/skills](gis_agent/skills) |
+| **独立 GIS Skills 技能包** | 仅安装 10 个开放标准 `SKILL.md` 领域技能（零 MCP 依赖，任意 Agent 通用） | [gis_agent/skills](gis_agent/skills) |
 | **命令行终端与本地网页工作台** | 跨平台运行（Windows / macOS / Linux）及二次开发 | `opengis` / `opengis studio` |
 | **标准 STDIO MCP Server** | 接入 Cursor、Windsurf、Cline 等标准 MCP 客户端 | `python -m gis_agent.adapters.harness_mcp` |
 
@@ -91,10 +91,13 @@ uv run --no-sync python -m gis_agent.adapters.plugin_installer --host dsh
 
 - **Claude Code**：安装至 `~/.claude/plugins/opengis-agent/`（含 `.mcp.json` 与 `skills/`），重启会话后生效。
 - **Codex CLI**：同步技能至 `~/.codex/skills/` 并生成 `~/.codex/opengis.mcp.toml`，将其中 `[mcp_servers.opengis]` 段并入 `~/.codex/config.toml` 即可。
-- **DeepSeek Harness (`dsh`)**：同步技能至 `~/.dsh/skills/` 并生成 `~/.dsh/opengis.cordis.patch.yml`，启动时附加 `--patch` 即可使用（详见 [plugins/dsh/README.md](plugins/dsh/README.md)）：
+- **DeepSeek Harness (`dsh`)**：免 clone / 免 npm 一键安装（直连独立 `dsh-plugin` 分支，内置 10 个 GIS 技能并自动探测本地 `.venv` / `uvx`）：
   ```bash
+  dsh plugin --profile desktop add "github:zhishimian/OpenGIS-Agent#dsh-plugin"
+  npx dsh-plugin-opengis --write
   dsh tui --patch ~/.dsh/opengis.cordis.patch.yml
   ```
+  也可通过上面源码方式挂载（详见 [plugins/dsh/README.md](plugins/dsh/README.md)）。
 
 ### 4. 仅安装独立 GIS Skills（零 MCP 依赖，任意支持 `SKILL.md` 的 Agent 通用）
 

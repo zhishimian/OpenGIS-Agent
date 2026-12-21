@@ -81,9 +81,15 @@ Launch in any of the 4 modes:
 
 > **Note on Binary Artifacts**: The packaged `.exe` installer (`~164 MB`) and portable `.zip` (`~258 MB`) embed a complete standalone Python 3.12 spatial runtime and are gitignored (`dist/`) to keep the repository lightweight. During active development, build them locally via `scripts/build_desktop.ps1` or run `opengis studio` directly.
 
-### 2. Global CLI Install & Credentials
+### 2. Global CLI Install, DSH Plugin & Credentials
 
 ```powershell
+# DeepSeek Harness (dsh) one-command plugin install (no npm needed; ships 10 GIS skills)
+dsh plugin --profile desktop add "github:zhishimian/OpenGIS-Agent#dsh-plugin"
+npx dsh-plugin-opengis --write
+dsh tui --patch ~/.dsh/opengis.cordis.patch.yml
+
+# Global OpenGIS CLI & Studio
 uv tool install --python 3.12 ".[cli,geo,studio]"
 uv tool update-shell
 ```

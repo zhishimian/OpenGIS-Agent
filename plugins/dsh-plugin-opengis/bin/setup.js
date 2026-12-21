@@ -4,6 +4,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const bundledSkillsDir = path.resolve(__dirname, "..", "skills");
 
 const args = process.argv.slice(2);
 const dryRun = args.includes("--dry-run") || !args.includes("--write");
@@ -166,6 +170,23 @@ if (dryRun) {
   console.log(runInstall.stdout);
 } else {
   fs.mkdirSync(dshHome, { recursive: true });
+  if (fs.existsSync(bundledSkillsDir)) {
+    fs.mkdirSync(skillsDir, { recursive: true });
+    let synced = 0;
+    for (const entry of fs.readdirSync(bundledSkillsDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name.startsWith("__")) {
+        continue;
+      }
+      const src = path.join(bundledSkillsDir, entry.name);
+      if (!fs.existsSync(path.join(src, "SKILL.md"))) {
+        continue;
+      }
+      fs.cpSync(src, path.join(skillsDir, entry.name), { recursive: true, force: true });
+      synced += 1;
+    }
+    console.log(`\nSynced ${synced} bundled GIS skills -> ${skillsDir}`);
+  }
   fs.writeFileSync(patchOut, patchYaml, "utf8");
-  console.log(`\nWrote fallback patch template to ${patchOut} (install gis_agent before launching dsh).`);
+  console.log(`Wrote Cordis patch to ${patchOut}`);
+  console.log(`Launch with: dsh tui --patch "${patchOut}"`);
 }
