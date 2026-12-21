@@ -309,3 +309,36 @@ test("text annotations support add, update, remove, undo/redo, and inherit_layou
     "/tmp/f1/layout_spec.json"
   );
 });
+
+test("shape annotations, canvas presets, and keyboard nudge helpers work cleanly", () => {
+  assert.ok(coords.CANVAS_PRESETS.some((p) => p.id === "nature_single" && p.width_mm === 89));
+  assert.ok(coords.CANVAS_PRESETS.some((p) => p.id === "nature_double" && p.width_mm === 183));
+  assert.ok(coords.CANVAS_PRESETS.some((p) => p.id === "elsevier_single" && p.width_mm === 90));
+  assert.ok(coords.CANVAS_PRESETS.some((p) => p.id === "elsevier_1_5" && p.width_mm === 140));
+  assert.ok(coords.CANVAS_PRESETS.some((p) => p.id === "elsevier_double" && p.width_mm === 190));
+  assert.ok(coords.CANVAS_PRESETS.some((p) => p.id === "science_single" && p.width_mm === 55));
+  assert.ok(coords.CANVAS_PRESETS.some((p) => p.id === "science_double" && p.width_mm === 120));
+  assert.ok(coords.CANVAS_PRESETS.some((p) => p.id === "cn_journal" && p.width_mm === 150));
+  assert.ok(coords.CANVAS_PRESETS.some((p) => p.id === "a4_landscape" && p.width_mm === 297));
+  assert.ok(coords.CANVAS_PRESETS.some((p) => p.id === "ppt_16_9" && p.width_mm === 254));
+
+  const base = makeSampleSpec();
+  const r1 = coords.addShapeAnnotation(base, "rect", { id: "r1", stroke_color: "#d64541" });
+  const r2 = coords.addShapeAnnotation(r1.spec, "arrow", { id: "a1", arrow_direction: "tl" });
+  assert.equal(r2.spec.elements.shape_annotations.length, 2);
+  assert.equal(r2.spec.elements.shape_annotations[1].line_width, 1.4);
+  assert.equal(r2.spec.elements.shape_annotations[1].arrow_head_style, "triangle");
+  assert.equal(r2.spec.elements.shape_annotations[1].arrow_head_size, 8);
+
+  const nudged = coords.nudgeElementBbox(r2.spec, "shape_annotation:r1", 0.01, -0.01);
+  assert.ok(nudged.elements.shape_annotations[0].bbox[0] > r2.spec.elements.shape_annotations[0].bbox[0]);
+  assert.ok(nudged.elements.shape_annotations[0].bbox[1] > r2.spec.elements.shape_annotations[0].bbox[1]);
+
+  const updated = coords.updateShapeAnnotation(nudged, "a1", { line_style: "dashed", line_width: 3 });
+  assert.equal(updated.elements.shape_annotations[1].line_style, "dashed");
+  assert.equal(updated.elements.shape_annotations[1].line_width, 3);
+
+  const removed = coords.removeShapeAnnotation(updated, "r1");
+  assert.equal(removed.elements.shape_annotations.length, 1);
+  assert.equal(removed.elements.shape_annotations[0].id, "a1");
+});

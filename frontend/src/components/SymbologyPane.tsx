@@ -18,7 +18,11 @@ import {
   resolveVectorStyleMode,
 } from "../utils/vectorSymbology";
 
-const VECTOR_SWATCHES = ["#0f766e", "#1d4ed8", "#dc2626", "#b45309", "#334155", "#7c3aed"];
+const VECTOR_SWATCHES = [
+  "#0f766e", "#0284c7", "#1d4ed8", "#4338ca", "#7c3aed", "#be185d",
+  "#dc2626", "#ea580c", "#b45309", "#ca8a04", "#15803d", "#0d9488",
+  "#475569", "#1e293b", "#64748b", "#92400e", "#e11d48", "#3b82f6",
+];
 
 const CATEGORY_GROUP_META: Array<{ id: Exclude<RampCategory, "qualitative">; label: string }> = [
   { id: "sequential", label: "顺序渐变" },
@@ -217,7 +221,7 @@ export function VectorSymbologySection({
       {(mode === "single" || mode === "proportional") && (
         <div className="space-y-1.5">
           <div className="text-[11px] text-[#4b5b63]">基础色</div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             {VECTOR_SWATCHES.map((hex) => (
               <button
                 key={hex}
@@ -230,6 +234,19 @@ export function VectorSymbologySection({
                 title={hex}
               />
             ))}
+            <label
+              title={`自定义颜色（当前 ${layer.color}）`}
+              className="w-6 h-6 rounded-[3px] border border-dashed border-[#849299] bg-white hover:border-[#0f766e] flex items-center justify-center cursor-pointer relative overflow-hidden"
+            >
+              <span className="text-[11px] leading-none text-[#4b5b63] select-none">+</span>
+              <input
+                type="color"
+                aria-label="自定义颜色"
+                value={/^#[0-9a-fA-F]{6}$/.test(layer.color) ? layer.color : "#0f766e"}
+                onChange={(e) => onSetColor(layer.id, e.target.value)}
+                className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+              />
+            </label>
           </div>
         </div>
       )}

@@ -1,5 +1,5 @@
-import { useRef, useState } from "react";
-import type { LayoutBBox, LayoutSpec } from "../types/studio";
+import { useEffect, useRef, useState } from "react";
+import type { LayoutBBox, LayoutShapeAnnotation, LayoutSpec } from "../types/studio";
 import {
   FONT_FAMILY_CSS,
   bboxToCssPercent,
@@ -82,6 +82,12 @@ const KIND_STYLES: Record<
     hoverBorder: "border-[#0f766e]/90",
     hoverBg: "bg-[#0f766e]/6",
     badge: "bg-[#0f766e] text-white",
+  },
+  shape_annotation: {
+    idleBorder: "border-[#d64541]/30",
+    hoverBorder: "border-[#d64541]/85",
+    hoverBg: "bg-[#d64541]/5",
+    badge: "bg-[#d64541] text-white",
   },
 };
 
@@ -188,6 +194,101 @@ function getElementTextMeta(
     return hit ? { text: hit.text || "", fontsize: hit.fontsize || 12 } : null;
   }
   return null;
+}
+
+function ArrowSvgPreview({ shape }: { shape: LayoutShapeAnnotation }) {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState<{ w: number; h: number }>({ w: 120, h: 80 });
+
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const update = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 1 && rect.height > 1) {
+        setSize({ w: rect.width, h: rect.height });
+      }
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const { w, h } = size;
+  const pad = 4;
+  const dir = shape.arrow_direction || "tr";
+  const [x1, y1, x2, y2] =
+    dir === "tl"
+      ? [w - pad, h - pad, pad, pad]
+      : dir === "br"
+        ? [pad, pad, w - pad, h - pad]
+        : dir === "bl"
+          ? [w - pad, pad, pad, h - pad]
+          : [pad, h - pad, w - pad, pad];
+
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.max(1e-3, Math.hypot(dx, dy));
+  const ux = dx / len;
+  const uy = dy / len;
+  const nx = -uy;
+  const ny = ux;
+
+  const headLen = Math.min(len * 0.45, Math.max(6, (shape.arrow_head_size ?? 8) * 1.45));
+  const headHalfW = headLen * 0.46;
+  const headStyle = shape.arrow_head_style || "triangle";
+  const color = shape.stroke_color || "#d64541";
+  const sw = Math.max(1, shape.line_width ?? 1.4);
+  const dash = shape.line_style === "dashed" ? "6 4" : undefined;
+
+  // Shorten shaft slightly for filled triangle heads so tip stays sharp
+  const shaftStartX = headStyle === "double" ? x1 + ux * (headLen * 0.8) : x1;
+  const shaftStartY = headStyle === "double" ? y1 + uy * (headLen * 0.8) : y1;
+  const shaftEndX = headStyle === "open" ? x2 : x2 - ux * (headLen * 0.8);
+  const shaftEndY = headStyle === "open" ? y2 : y2 - uy * (headLen * 0.8);
+
+  const endLeftX = x2 - ux * headLen + nx * headHalfW;
+  const endLeftY = y2 - uy * headLen + ny * headHalfW;
+  const endRightX = x2 - ux * headLen - nx * headHalfW;
+  const endRightY = y2 - uy * headLen - ny * headHalfW;
+
+  const startLeftX = x1 + ux * headLen + nx * headHalfW;
+  const startLeftY = y1 + uy * headLen + ny * headHalfW;
+  const startRightX = x1 + ux * headLen - nx * headHalfW;
+  const startRightY = y1 + uy * headLen - ny * headHalfW;
+
+  return (
+    <div ref={wrapRef} className="w-full h-full pointer-events-none">
+      <svg viewBox={`0 0 ${w} ${h}`} width={w} height={h} className="w-full h-full overflow-visible">
+        <line
+          x1={shaftStartX}
+          y1={shaftStartY}
+          x2={shaftEndX}
+          y2={shaftEndY}
+          stroke={color}
+          strokeWidth={sw}
+          strokeLinecap="round"
+          strokeDasharray={dash}
+        />
+        {headStyle === "open" ? (
+          <polyline
+            points={`${endLeftX},${endLeftY} ${x2},${y2} ${endRightX},${endRightY}`}
+            fill="none"
+            stroke={color}
+            strokeWidth={sw}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        ) : (
+          <polygon points={`${x2},${y2} ${endLeftX},${endLeftY} ${endRightX},${endRightY}`} fill={color} />
+        )}
+        {headStyle === "double" && (
+          <polygon points={`${x1},${y1} ${startLeftX},${startLeftY} ${startRightX},${startRightY}`} fill={color} />
+        )}
+      </svg>
+    </div>
+  );
 }
 
 function getSliceStyle(orig: LayoutBBox): React.CSSProperties {
@@ -406,8 +507,34 @@ export function LayoutEditorOverlay({
                   : `border border-dashed ${theme.idleBorder} bg-transparent`
             }`}
           >
-            {/* WYSIWYG slice preview, manual text annotation, or live text preview */}
-            {item.kind === "text_annotation" ? (
+            {/* WYSIWYG slice preview, manual text/shape annotation, or live text preview */}
+            {item.kind === "shape_annotation" ? (
+              (() => {
+                const sh = (spec.elements.shape_annotations || []).find((s) => s.id === item.instanceId);
+                if (!sh) return null;
+                const dash = sh.line_style === "dashed" ? "6,4" : undefined;
+                if (sh.shape === "arrow") {
+                  return <ArrowSvgPreview shape={sh} />;
+                }
+                const fillNone = !sh.fill_color || sh.fill_color.toLowerCase() === "none";
+                return (
+                  <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="w-full h-full pointer-events-none">
+                    <rect
+                      x={1}
+                      y={1}
+                      width={98}
+                      height={98}
+                      fill={fillNone ? "none" : sh.fill_color}
+                      fillOpacity={fillNone ? 0 : 0.25}
+                      stroke={sh.stroke_color || "#d64541"}
+                      strokeWidth={Math.max(1.2, sh.line_width * 1.1)}
+                      strokeDasharray={dash}
+                      vectorEffect="non-scaling-stroke"
+                    />
+                  </svg>
+                );
+              })()
+            ) : item.kind === "text_annotation" ? (
               (() => {
                 const ann = (spec.elements.text_annotations || []).find((a) => a.id === item.instanceId);
                 if (!ann) return null;

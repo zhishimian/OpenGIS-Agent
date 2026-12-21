@@ -27,7 +27,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
-from matplotlib.patches import Ellipse, Polygon as MplPolygon, Rectangle
+from matplotlib.patches import Ellipse, FancyArrowPatch, Polygon as MplPolygon, Rectangle
 from matplotlib.text import Text
 from matplotlib.transforms import Bbox
 
@@ -42,6 +42,21 @@ SAVED_LAYOUT_SUFFIX = ".ogis-layout.json"
 _VALID_HA = {"left", "center", "right"}
 _VALID_SCALE_STYLES = {"cartographic", "ticked", "double_box", "none"}
 _VALID_NORTH_STYLES = {"compass_star", "sleek_needle", "chevron", "line_arrow", "none"}
+KNOWN_CANVAS_PRESETS = {
+    "auto",
+    "custom",
+    "nature_single",
+    "nature_double",
+    "elsevier_single",
+    "elsevier_1_5",
+    "elsevier_double",
+    "science_single",
+    "science_double",
+    "cn_journal",
+    "a4_landscape",
+    "a4_portrait",
+    "ppt_16_9",
+}
 _COLORBAR_AXES_GIDS = {"colorbar", "<colorbar>"}
 _LEGEND_AXES_GIDS = {"legend", "composite_sidebar_legend", "bivariate_legend", "size_legend"}
 
@@ -52,6 +67,50 @@ def _utc_now_iso() -> str:
 
 def _clamp01(value: float) -> float:
     return max(0.0, min(1.0, float(value)))
+
+
+def _resolve_layout_cmap(name: str) -> Any | None:
+    """Resolve a colormap name across qualitative, sequential, diverging, and matplotlib colormaps."""
+    raw = (name or "").strip()
+    if not raw:
+        return None
+    reverse = False
+    base = raw
+    if raw.endswith("_r") and len(raw) > 2:
+        reverse = True
+        base = raw[:-2]
+
+    import matplotlib
+    from matplotlib.colors import LinearSegmentedColormap, ListedColormap
+    from gis_agent.integrations.plotting import palettes as _pal
+
+    cmap = None
+    if base in _pal.QUALITATIVE_PALETTES:
+        colors = list(_pal.QUALITATIVE_PALETTES[base])
+        if reverse:
+            colors = list(reversed(colors))
+        cmap = ListedColormap(colors, name=raw)
+    elif base in _pal.SEQUENTIAL_PALETTES:
+        colors = list(_pal.SEQUENTIAL_PALETTES[base])
+        if reverse:
+            colors = list(reversed(colors))
+        cmap = LinearSegmentedColormap.from_list(raw, colors)
+    elif base in _pal.DIVERGING_PALETTES:
+        colors = list(_pal.DIVERGING_PALETTES[base])
+        if reverse:
+            colors = list(reversed(colors))
+        cmap = LinearSegmentedColormap.from_list(raw, colors)
+    else:
+        for cand in (raw, base):
+            try:
+                c = matplotlib.colormaps.get_cmap(cand)
+                if cand == base and reverse and hasattr(c, "reversed"):
+                    c = c.reversed()
+                cmap = c
+                break
+            except Exception:
+                continue
+    return cmap
 
 
 def _round4(value: float) -> float:
@@ -169,6 +228,7 @@ def default_elements() -> dict[str, Any]:
         "colorbars": [],
         "panel_titles": [],
         "text_annotations": [],
+        "shape_annotations": [],
         "map_panels": [],
     }
 
@@ -325,6 +385,70 @@ def _validate_text_annotations(raw_list: Any, *, field_name: str = "elements.tex
     return out
 
 
+_SHAPE_ANNOTATION_GID_PREFIX = "shape_annotation:"
+_VALID_SHAPES = {"rect", "arrow"}
+_VALID_LINE_STYLES = {"solid", "dashed"}
+_VALID_ARROW_DIRS = {"tr", "tl", "br", "bl"}
+_VALID_ARROW_HEAD_STYLES = {"triangle", "open", "double"}
+_VALID_TICK_SIDES = {"bl", "all", "none"}
+
+
+def _validate_shape_annotations(raw_list: Any, *, field_name: str = "elements.shape_annotations") -> list[dict[str, Any]]:
+    if raw_list is None:
+        return []
+    if not isinstance(raw_list, list):
+        raise ValueError(f"{field_name} 必须是数组。")
+    out: list[dict[str, Any]] = []
+    seen: dict[str, int] = {}
+    for idx, item in enumerate(raw_list):
+        if not isinstance(item, dict):
+            raise ValueError(f"{field_name}[{idx}] 必须是对象。")
+        raw_id = str(item.get("id") or f"shape_{idx + 1}")
+        sid = _unique_id(seen, _slug(raw_id, f"shape_{idx + 1}"))
+        shape = str(item.get("shape") or "rect").strip().lower()
+        if shape not in _VALID_SHAPES:
+            shape = "rect"
+        line_style = str(item.get("line_style") or "solid").strip().lower()
+        if line_style not in _VALID_LINE_STYLES:
+            line_style = "solid"
+        default_lw = 1.4 if shape == "arrow" else 1.8
+        lw_raw = item.get("line_width", default_lw)
+        line_width = (
+            float(lw_raw)
+            if isinstance(lw_raw, (int, float)) and not isinstance(lw_raw, bool) and math.isfinite(float(lw_raw)) and float(lw_raw) > 0
+            else default_lw
+        )
+        arrow_dir = str(item.get("arrow_direction") or "tr").strip().lower()
+        if arrow_dir not in _VALID_ARROW_DIRS:
+            arrow_dir = "tr"
+        head_style = str(item.get("arrow_head_style") or "triangle").strip().lower()
+        if head_style not in _VALID_ARROW_HEAD_STYLES:
+            head_style = "triangle"
+        hs_raw = item.get("arrow_head_size", 8.0)
+        head_size = (
+            max(4.0, min(24.0, float(hs_raw)))
+            if isinstance(hs_raw, (int, float)) and not isinstance(hs_raw, bool) and math.isfinite(float(hs_raw))
+            else 8.0
+        )
+        bbox = validate_bbox(item.get("bbox"), field_name=f"{field_name}[{idx}].bbox", allow_none=False)
+        entry: dict[str, Any] = {
+            "id": sid,
+            "shape": shape,
+            "bbox": bbox,
+            "visible": bool(item.get("visible", True)),
+            "stroke_color": str(item.get("stroke_color") or "#d64541").strip() or "#d64541",
+            "line_width": round(line_width, 2),
+            "line_style": line_style,
+            "fill_color": str(item.get("fill_color") or "none").strip() or "none",
+        }
+        if shape == "arrow":
+            entry["arrow_direction"] = arrow_dir
+            entry["arrow_head_style"] = head_style
+            entry["arrow_head_size"] = round(head_size, 1)
+        out.append(entry)
+    return out
+
+
 def _validate_elements(raw: Any, *, field_name: str = "elements") -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise ValueError(f"{field_name} 必须是对象。")
@@ -418,6 +542,9 @@ def _validate_elements(raw: Any, *, field_name: str = "elements") -> dict[str, A
     result["text_annotations"] = _validate_text_annotations(
         raw.get("text_annotations"), field_name=f"{field_name}.text_annotations"
     )
+    result["shape_annotations"] = _validate_shape_annotations(
+        raw.get("shape_annotations"), field_name=f"{field_name}.shape_annotations"
+    )
 
     # map_panels
     panels_raw = raw.get("map_panels")
@@ -482,6 +609,7 @@ def validate_layout_spec(data: Any) -> dict[str, Any]:
         "height_mm": round(_validate_positive_float(canvas_raw.get("height_mm", 156.46), "canvas.height_mm"), 2),
         "dpi": int(round(float(dpi_raw))),
         "facecolor": str(canvas_raw.get("facecolor") or "#ffffff"),
+        **({"preset": str(canvas_raw["preset"])} if canvas_raw.get("preset") else {}),
     }
 
     source_raw = data.get("source")
@@ -967,6 +1095,17 @@ def apply_layout_overrides_to_figure(
     elems = active.get("elements") or {}
     init_elems = active.get("initial_elements") or elems
 
+    # 0. Apply canvas physical size (width_mm / height_mm) if provided and changed
+    canvas_spec = active.get("canvas") or {}
+    cw_mm = canvas_spec.get("width_mm")
+    ch_mm = canvas_spec.get("height_mm")
+    if isinstance(cw_mm, (int, float)) and isinstance(ch_mm, (int, float)) and cw_mm > 0 and ch_mm > 0:
+        target_w_in = float(cw_mm) / 25.4
+        target_h_in = float(ch_mm) / 25.4
+        cur_w_in, cur_h_in = map(float, figure.get_size_inches())
+        if abs(target_w_in - cur_w_in) > 0.02 or abs(target_h_in - cur_h_in) > 0.02:
+            figure.set_size_inches(target_w_in, target_h_in, forward=False)
+
     assigned_panels = _assign_panel_ids(map_panels)
     panel_id_by_ax = {id(panel.axes): pid for pid, panel in assigned_panels}
 
@@ -991,6 +1130,45 @@ def apply_layout_overrides_to_figure(
                 h = max(float(pb[3]) - float(pb[1]), 0.01)
                 ax.set_axes_locator(None)
                 ax.set_position([float(pb[0]), float(pb[1]), w, h])
+        if "show_graticule" in p_spec and p_spec["show_graticule"] is not None:
+            ax.grid(bool(p_spec["show_graticule"]), linestyle="--", linewidth=0.5, alpha=0.45)
+        tick_sides = str(p_spec.get("tick_sides") or "").strip().lower()
+        if tick_sides in _VALID_TICK_SIDES:
+            if tick_sides == "none":
+                ax.tick_params(top=False, right=False, bottom=False, left=False, labeltop=False, labelright=False, labelbottom=False, labelleft=False)
+            elif tick_sides == "all":
+                ax.tick_params(top=True, right=True, bottom=True, left=True, labeltop=True, labelright=True, labelbottom=True, labelleft=True)
+            else:
+                ax.tick_params(top=False, right=False, bottom=True, left=True, labeltop=False, labelright=False, labelbottom=True, labelleft=True)
+        tfs = p_spec.get("tick_fontsize")
+        if isinstance(tfs, (int, float)) and not isinstance(tfs, bool) and float(tfs) > 0:
+            ax.tick_params(labelsize=float(tfs))
+        flw = p_spec.get("frame_linewidth")
+        if isinstance(flw, (int, float)) and not isinstance(flw, bool) and float(flw) >= 0:
+            for spine in ax.spines.values():
+                spine.set_linewidth(float(flw))
+        panel_cmap_name = p_spec.get("colormap")
+        if isinstance(panel_cmap_name, str) and panel_cmap_name.strip():
+            numeric_mappables: list[Any] = list(ax.images)
+            for coll in ax.collections:
+                try:
+                    if coll.get_array() is not None:
+                        numeric_mappables.append(coll)
+                except Exception:
+                    pass
+            # Only apply panel-level colormap when there is exactly 1 numeric mappable;
+            # multi-layer overlays should be recolored independently via each colorbar.
+            if len(numeric_mappables) == 1:
+                new_cmap = _resolve_layout_cmap(panel_cmap_name.strip())
+                if new_cmap is not None:
+                    mp = numeric_mappables[0]
+                    try:
+                        mp.set_cmap(new_cmap)
+                        cb_obj = getattr(mp, "colorbar", None)
+                        if cb_obj is not None:
+                            cb_obj.update_normal(mp)
+                    except Exception:
+                        pass
 
     panel_infos = [(pid, _axes_norm_bbox(panel.axes)) for pid, panel in assigned_panels]
 
@@ -1087,6 +1265,29 @@ def apply_layout_overrides_to_figure(
             elif "fontsize" in c_spec:
                 for txt in cax.texts:
                     txt.set_fontsize(float(c_spec["fontsize"]))
+            cb_tfs = c_spec.get("tick_fontsize")
+            if isinstance(cb_tfs, (int, float)) and not isinstance(cb_tfs, bool) and float(cb_tfs) > 0:
+                cax.tick_params(labelsize=float(cb_tfs))
+            cb_cmap_name = c_spec.get("colormap")
+            if isinstance(cb_cmap_name, str) and cb_cmap_name.strip():
+                new_cb_cmap = _resolve_layout_cmap(cb_cmap_name.strip())
+                if new_cb_cmap is not None:
+                    cb_obj = getattr(cax, "_colorbar", None)
+                    if cb_obj is None:
+                        for _, p_obj in assigned_panels:
+                            for mp in list(p_obj.axes.images) + list(p_obj.axes.collections):
+                                candidate_cb = getattr(mp, "colorbar", None)
+                                if candidate_cb is not None and getattr(candidate_cb, "ax", None) is cax:
+                                    cb_obj = candidate_cb
+                                    break
+                            if cb_obj is not None:
+                                break
+                    if cb_obj is not None and getattr(cb_obj, "mappable", None) is not None:
+                        try:
+                            cb_obj.mappable.set_cmap(new_cb_cmap)
+                            cb_obj.update_normal(cb_obj.mappable)
+                        except Exception:
+                            pass
 
     # 5. legends overrides (per-instance array preferred; fallback to legacy singleton if edited or array empty)
     try:
@@ -1107,6 +1308,58 @@ def apply_layout_overrides_to_figure(
                 return True
         return False
 
+    def _apply_legend_details(leg_obj: Legend, owner_ax: Axes | None, l_spec_dict: dict[str, Any]) -> Legend:
+        l_vis = bool(l_spec_dict.get("visible", True))
+        l_title = str(l_spec_dict.get("title_text") if l_spec_dict.get("title_text") is not None else l_spec_dict.get("title", ""))
+        l_fs = float(l_spec_dict.get("fontsize", 10.0))
+        l_frameon = l_spec_dict.get("frameon")
+        l_ncol_raw = l_spec_dict.get("ncol")
+        l_overrides = l_spec_dict.get("label_overrides") if isinstance(l_spec_dict.get("label_overrides"), dict) else {}
+
+        # If ncol differs, rebuild legend preserving handles, labels, anchor, and style
+        target_leg = leg_obj
+        if isinstance(l_ncol_raw, (int, float)) and not isinstance(l_ncol_raw, bool):
+            target_ncol = max(1, min(4, int(l_ncol_raw)))
+            cur_ncol = int(getattr(leg_obj, "_ncols", getattr(leg_obj, "_ncol", 1)) or 1)
+            if target_ncol != cur_ncol and owner_ax is not None:
+                handles = list(getattr(leg_obj, "legend_handles", []) or getattr(leg_obj, "legendHandles", []))
+                labels = [t.get_text() for t in leg_obj.get_texts()]
+                labels = [str(l_overrides.get(lbl, lbl)) for lbl in labels]
+                orig_title = l_title or (leg_obj.get_title().get_text() if leg_obj.get_title() else "")
+                orig_frameon = bool(l_frameon) if l_frameon is not None else bool(leg_obj.get_frame_on())
+                orig_anchor = leg_obj.get_bbox_to_anchor()
+                orig_loc = getattr(leg_obj, "_loc", "best")
+                leg_obj.remove()
+                target_leg = owner_ax.legend(
+                    handles,
+                    labels,
+                    title=orig_title or None,
+                    ncol=target_ncol,
+                    frameon=orig_frameon,
+                    fontsize=l_fs,
+                    loc=orig_loc if isinstance(orig_loc, int) else "best",
+                )
+                if orig_anchor is not None:
+                    try:
+                        target_leg.set_bbox_to_anchor(orig_anchor)
+                    except Exception:
+                        pass
+
+        target_leg.set_visible(l_vis)
+        if l_title != "":
+            target_leg.set_title(l_title)
+        if l_frameon is not None:
+            target_leg.set_frame_on(bool(l_frameon))
+        if l_overrides:
+            for txt in target_leg.get_texts():
+                orig_t = txt.get_text()
+                if orig_t in l_overrides:
+                    txt.set_text(str(l_overrides[orig_t]))
+        if "fontsize" in l_spec_dict:
+            for txt in target_leg.get_texts():
+                txt.set_fontsize(l_fs)
+        return target_leg
+
     leg_specs = elems.get("legends") or []
     leg_instances = _collect_legend_instances(figure, panel_id_by_ax, panel_infos, renderer)
     if leg_specs and not _prefer_singleton_override("legends", "legend"):
@@ -1117,17 +1370,9 @@ def apply_layout_overrides_to_figure(
             if l_spec is None:
                 continue
             l_vis = bool(l_spec.get("visible", True))
-            l_title = str(l_spec.get("title", ""))
-            l_fs = float(l_spec.get("fontsize", 10.0))
             l_bbox = l_spec.get("bbox")
             if leg is not None:
-                leg.set_visible(l_vis)
-                if l_title != "" or (leg.get_title() and l_title != leg.get_title().get_text() and l_title == ""):
-                    if l_title != "":
-                        leg.set_title(l_title)
-                if "fontsize" in l_spec:
-                    for txt in leg.get_texts():
-                        txt.set_fontsize(l_fs)
+                leg = _apply_legend_details(leg, leg_ax, l_spec)
                 if l_bbox and len(l_bbox) == 4 and l_vis:
                     cur_norm = None
                     if renderer is not None:
@@ -1307,6 +1552,70 @@ def apply_layout_overrides_to_figure(
             gid=f"{_TEXT_ANNOTATION_GID_PREFIX}{ann.get('id', 'text')}",
             bbox=bbox_kw,
         )
+
+    # Render manual shape_annotations idempotently (clear prior gid prefix first)
+    for p in list(figure.patches):
+        gid = p.get_gid()
+        if isinstance(gid, str) and gid.startswith(_SHAPE_ANNOTATION_GID_PREFIX):
+            figure.patches.remove(p)
+
+    for sh in (elems.get("shape_annotations") or []):
+        if not isinstance(sh, dict):
+            continue
+        if sh.get("visible") is False:
+            continue
+        bbox = sh.get("bbox")
+        if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+            continue
+        x0, y0, x1, y1 = (float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3]))
+        shape_kind = str(sh.get("shape") or "rect").strip().lower()
+        stroke_color = str(sh.get("stroke_color") or "#d64541")
+        line_width = float(sh.get("line_width") or 1.8)
+        line_style = "--" if str(sh.get("line_style") or "solid").lower() == "dashed" else "-"
+        fill_raw = str(sh.get("fill_color") or "none").strip()
+        gid = f"{_SHAPE_ANNOTATION_GID_PREFIX}{sh.get('id', 'shape')}"
+
+        if shape_kind == "arrow":
+            direction = str(sh.get("arrow_direction") or "tr").lower()
+            if direction == "tl":
+                posA, posB = (x1, y0), (x0, y1)
+            elif direction == "br":
+                posA, posB = (x0, y1), (x1, y0)
+            elif direction == "bl":
+                posA, posB = (x1, y1), (x0, y0)
+            else:  # tr
+                posA, posB = (x0, y0), (x1, y1)
+            hs = str(sh.get("arrow_head_style") or "triangle").lower()
+            mpl_arrowstyle = "->" if hs == "open" else ("<|-|>" if hs == "double" else "-|>")
+            mut_scale = max(4.0, min(24.0, float(sh.get("arrow_head_size") or 8.0)))
+            patch = FancyArrowPatch(
+                posA,
+                posB,
+                transform=figure.transFigure,
+                arrowstyle=mpl_arrowstyle,
+                mutation_scale=mut_scale,
+                color=stroke_color,
+                linewidth=line_width,
+                linestyle=line_style,
+                zorder=24,
+                gid=gid,
+            )
+            figure.patches.append(patch)
+        else:
+            fill_none = not fill_raw or fill_raw.lower() == "none"
+            rect = Rectangle(
+                (x0, y0),
+                max(x1 - x0, 0.005),
+                max(y1 - y0, 0.005),
+                transform=figure.transFigure,
+                facecolor="none" if fill_none else fill_raw,
+                edgecolor=stroke_color,
+                linewidth=line_width,
+                linestyle=line_style,
+                zorder=24,
+                gid=gid,
+            )
+            figure.patches.append(rect)
 
     meta["overrides_applied"] = True
     return active

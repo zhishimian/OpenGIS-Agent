@@ -142,11 +142,34 @@ export type LayoutScaleStyle = "cartographic" | "ticked" | "double_box" | "none"
 export type LayoutNorthStyle = "compass_star" | "sleek_needle" | "chevron" | "line_arrow" | "none";
 export type LayoutTextAlign = "left" | "center" | "right";
 
+export type LayoutCanvasPreset =
+  | "auto"
+  | "custom"
+  | "nature_single"
+  | "nature_double"
+  | "elsevier_single"
+  | "elsevier_1_5"
+  | "elsevier_double"
+  | "science_single"
+  | "science_double"
+  | "cn_journal"
+  | "a4_landscape"
+  | "a4_portrait"
+  | "ppt_16_9";
+
+export type LayoutTickSides = "bl" | "all" | "none";
+
+export type LayoutShapeKind = "rect" | "arrow";
+export type LayoutLineStyle = "solid" | "dashed";
+export type LayoutArrowDirection = "tr" | "tl" | "br" | "bl";
+export type LayoutArrowHeadStyle = "triangle" | "open" | "double";
+
 export interface LayoutCanvas {
   width_mm: number;
   height_mm: number;
   dpi: number;
   facecolor: string;
+  preset?: LayoutCanvasPreset | string;
 }
 
 export interface LayoutSource {
@@ -169,6 +192,10 @@ export interface LayoutLegendElement {
   title: string;
   fontsize: number;
   visible: boolean;
+  ncol?: number;
+  frameon?: boolean;
+  title_text?: string;
+  label_overrides?: Record<string, string>;
 }
 
 export interface LayoutScaleBarElement {
@@ -190,6 +217,11 @@ export interface LayoutMapPanelElement {
   crs: string;
   extent: [number, number, number, number] | null;
   visible: boolean;
+  show_graticule?: boolean;
+  tick_sides?: LayoutTickSides;
+  frame_linewidth?: number;
+  tick_fontsize?: number;
+  colormap?: string | null;
 }
 
 export interface LayoutScaleBarInstance {
@@ -218,6 +250,10 @@ export interface LayoutLegendInstance {
   title: string;
   fontsize: number;
   visible: boolean;
+  ncol?: number;
+  frameon?: boolean;
+  title_text?: string;
+  label_overrides?: Record<string, string>;
 }
 
 export interface LayoutColorbarInstance {
@@ -227,6 +263,8 @@ export interface LayoutColorbarInstance {
   bbox: LayoutBBox | null;
   label_text: string;
   fontsize: number;
+  tick_fontsize?: number;
+  colormap?: string | null;
   visible: boolean;
 }
 
@@ -258,6 +296,20 @@ export interface LayoutTextAnnotation {
   bg_mode: LayoutTextBgMode;
 }
 
+export interface LayoutShapeAnnotation {
+  id: string;
+  shape: LayoutShapeKind;
+  bbox: LayoutBBox;
+  visible: boolean;
+  stroke_color: string;
+  line_width: number;
+  line_style: LayoutLineStyle;
+  fill_color: string;
+  arrow_direction?: LayoutArrowDirection;
+  arrow_head_style?: LayoutArrowHeadStyle;
+  arrow_head_size?: number;
+}
+
 export interface LayoutElements {
   title: LayoutTitleElement;
   legend: LayoutLegendElement;
@@ -269,6 +321,7 @@ export interface LayoutElements {
   colorbars?: LayoutColorbarInstance[];
   panel_titles?: LayoutPanelTitleInstance[];
   text_annotations?: LayoutTextAnnotation[];
+  shape_annotations?: LayoutShapeAnnotation[];
   map_panels: LayoutMapPanelElement[];
   [key: string]: any;
 }

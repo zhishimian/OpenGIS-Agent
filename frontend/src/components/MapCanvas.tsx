@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import maplibregl from "maplibre-gl";
-import { Check, FolderPlus, Map as MapIcon, Mountain, Layers, Trash2, X } from "lucide-react";
+import { Check, FolderPlus, Map as MapIcon, Layers, Trash2, X } from "lucide-react";
 import { api } from "../api/client";
 import { useStudioStore } from "../store/useStudioStore";
 import { computeLayersUnionBbox, formatLayerDisplayName, isValidWgs84Bbox } from "../utils/layerOrder";
@@ -1038,13 +1038,6 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
         />
 
         <div className="absolute top-3 left-3 z-10 flex gap-2">
-        <button
-          type="button" aria-pressed={terrainActive} disabled={basemap === "offline" || !!missingProvider}
-          onClick={() => setTerrainEnabled(!terrainEnabled)}
-          className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium shadow-md disabled:opacity-50 ${terrainActive ? "border-teal-700 bg-teal-700 text-white" : "border-slate-300 bg-white text-slate-700"}`}
-        >
-          <Mountain size={15} /> 3D 地形
-        </button>
         <button type="button" aria-pressed={hillshadeOverlay} onClick={() => void setHillshadeOverlay(!hillshadeOverlay)}
           className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium shadow-md ${hillshadeOverlay ? "border-teal-700 bg-teal-700 text-white" : "border-slate-300 bg-white text-slate-700"}`}>
           <Layers size={15} /> 山体阴影
@@ -1259,10 +1252,11 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
                   setCrsMenuOpen(false);
                 }
               }}
-              className="px-1.5 py-0.5 rounded border border-transparent hover:border-[#cbd5d0] hover:bg-white text-[#172126] cursor-pointer"
-              title={activeCrs}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#cbd5d0] bg-white hover:border-[#0f766e] hover:text-[#0f766e] text-[#172126] cursor-pointer transition-colors"
+              title={`切换坐标系 / 目标投影（当前：${activeCrs}）`}
             >
-              {activeCrsLabel || formatCrsShortLabel(activeCrs, customCrsPresets)}
+              <span>{activeCrsLabel || formatCrsShortLabel(activeCrs, customCrsPresets)}</span>
+              <span aria-hidden="true" className="text-[9px] text-[#6c7b82]">▾</span>
             </button>
             {crsMenuOpen &&
               crsPanelPos &&

@@ -30,7 +30,7 @@ _MPL_GENERIC_ID = re.compile(
     r"^(figure|axes|patch|line2d|text|PathCollection|LineCollection|PolyCollection|QuadMesh|xtick|ytick|matplotlib)_?\d*$",
     re.IGNORECASE,
 )
-_ALLOWED_RENDER_FORMATS = {"png", "svg", "pdf"}
+_ALLOWED_RENDER_FORMATS = {"png", "svg", "pdf", "tiff"}
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9\u4e00-\u9fff_.-]+")
 
 
@@ -311,7 +311,7 @@ class FigureService:
         manifest_files = updated_manifest.get("files")
         if isinstance(manifest_files, dict):
             files_map = {str(k): str(v) for k, v in manifest_files.items()}
-        for ext in ("png", "svg", "pdf"):
+        for ext in ("png", "svg", "pdf", "tiff"):
             cand = fig_dir / f"map.{ext}"
             if ext not in files_map and cand.is_file():
                 files_map[ext] = str(cand.resolve())

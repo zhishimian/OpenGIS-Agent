@@ -1276,8 +1276,8 @@ def export_figure(
     figure: Figure, output_dir: str | Path, *, formats: tuple[str, ...] = ("png",),
     dpi: int = 300, inputs: tuple[str | Path, ...] = (), map_panels: tuple[MapPanel, ...] = (),
 ) -> dict[str, Any]:
-    if not formats or set(formats) - {"png", "svg", "pdf"}:
-        raise ValueError("formats仅支持非空的png、svg、pdf集合。")
+    if not formats or set(formats) - {"png", "svg", "pdf", "tiff"}:
+        raise ValueError("formats仅支持非空的png、svg、pdf、tiff集合。")
     if not math.isfinite(dpi) or dpi <= 0:
         raise ValueError("dpi必须为正数。")
     width, height = map(float, figure.get_size_inches())
@@ -1300,10 +1300,13 @@ def export_figure(
 
     active_layout_spec = load_active_layout_spec()
     if active_layout_spec is not None:
+        spec_dpi = (active_layout_spec.get("canvas") or {}).get("dpi")
+        if isinstance(spec_dpi, (int, float)) and not isinstance(spec_dpi, bool) and spec_dpi > 0:
+            dpi = int(round(float(spec_dpi)))
         env_fmts = os.environ.get("OPENGIS_LAYOUT_FORMATS", "").strip()
         if env_fmts:
             parsed_fmts = tuple(
-                dict.fromkeys(f.strip().lower() for f in env_fmts.split(",") if f.strip().lower() in {"png", "svg", "pdf"})
+                dict.fromkeys(f.strip().lower() for f in env_fmts.split(",") if f.strip().lower() in {"png", "svg", "pdf", "tiff"})
             )
             if parsed_fmts:
                 formats = parsed_fmts
@@ -1333,7 +1336,10 @@ def export_figure(
         measured = perf_counter()
         for format in dict.fromkeys(formats):
             path = output_dir / f"map.{format}"
-            figure.savefig(path, format=format, dpi=dpi, bbox_inches=None)
+            if format == "tiff":
+                figure.savefig(path, format="tiff", dpi=dpi, bbox_inches=None, pil_kwargs={"compression": "tiff_lzw"})
+            else:
+                figure.savefig(path, format=format, dpi=dpi, bbox_inches=None)
             files[format] = str(path)
         timings['save_ms'] = (perf_counter() - measured) * 1000
         measured = perf_counter()

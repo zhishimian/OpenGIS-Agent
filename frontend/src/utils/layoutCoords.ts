@@ -2,9 +2,18 @@ import type {
   LayoutBBox,
   LayoutElements,
   LayoutFontFamily,
+  LayoutShapeAnnotation,
+  LayoutShapeKind,
   LayoutSpec,
   LayoutTextAnnotation,
 } from "../types/studio";
+import { JOURNAL_CANVAS_PRESETS, type JournalCanvasPresetOption } from "./cartographyOptions";
+
+export type CanvasPresetOption = JournalCanvasPresetOption;
+export const CANVAS_PRESETS: CanvasPresetOption[] = [
+  ...JOURNAL_CANVAS_PRESETS.filter((p) => p.id !== "auto"),
+  { id: "custom", label: "自定义尺寸" },
+];
 
 export type ResizeHandle = "nw" | "ne" | "sw" | "se";
 
@@ -16,6 +25,7 @@ export type LayoutElementKind =
   | "scale_bar"
   | "north_arrow"
   | "text_annotation"
+  | "shape_annotation"
   | "panel";
 
 export type LayoutElementKey =
@@ -29,6 +39,7 @@ export type LayoutElementKey =
   | `scale_bar_inst:${string}`
   | `north_arrow_inst:${string}`
   | `text_annotation:${string}`
+  | `shape_annotation:${string}`
   | `panel:${string}`;
 
 export const FONT_FAMILY_CSS: Record<LayoutFontFamily, string> = {
@@ -85,6 +96,7 @@ const DEFAULT_FALLBACK_BBOX: Record<Exclude<LayoutElementKind, "panel">, LayoutB
   scale_bar: [0.08, 0.08, 0.28, 0.14],
   north_arrow: [0.85, 0.76, 0.93, 0.89],
   text_annotation: [0.35, 0.45, 0.65, 0.55],
+  shape_annotation: [0.38, 0.38, 0.58, 0.56],
 };
 
 function clamp01(value: number): number {
@@ -314,6 +326,17 @@ export function listEditableElements(spec: LayoutSpec): EditableElementSummary[]
     });
   }
 
+  for (const sh of el.shape_annotations || []) {
+    items.push({
+      key: `shape_annotation:${sh.id}`,
+      label: sh.shape === "arrow" ? `箭头 · ${sh.id.slice(-4)}` : `高亮框 · ${sh.id.slice(-4)}`,
+      kind: "shape_annotation",
+      bbox: sh.bbox,
+      visible: sh.visible,
+      instanceId: sh.id,
+    });
+  }
+
   for (const panel of el.map_panels || []) {
     items.push({
       key: `panel:${panel.id}`,
@@ -338,6 +361,7 @@ export function sortOverlayElementsByArea(items: EditableElementSummary[]): Edit
 }
 
 export function getDefaultBboxForKey(key: LayoutElementKey): LayoutBBox {
+  if (key.startsWith("shape_annotation:")) return [...DEFAULT_FALLBACK_BBOX.shape_annotation] as LayoutBBox;
   if (key.startsWith("text_annotation:")) return [...DEFAULT_FALLBACK_BBOX.text_annotation] as LayoutBBox;
   if (key.startsWith("panel:")) return [0.08, 0.12, 0.92, 0.86];
   if (key.startsWith("panel_title_inst:")) return [...DEFAULT_FALLBACK_BBOX.panel_title] as LayoutBBox;
@@ -396,6 +420,10 @@ export function setElementBbox(spec: LayoutSpec, key: LayoutElementKey, bbox: La
     const id = key.slice("text_annotation:".length);
     const target = el.text_annotations?.find((x) => x.id === id);
     if (target) target.bbox = clamped;
+  } else if (key.startsWith("shape_annotation:")) {
+    const id = key.slice("shape_annotation:".length);
+    const target = el.shape_annotations?.find((x) => x.id === id);
+    if (target) target.bbox = clamped;
   } else if (key.startsWith("panel:")) {
     const pid = key.slice("panel:".length);
     const target = el.map_panels.find((p) => p.id === pid);
@@ -434,6 +462,9 @@ export function setElementVisible(spec: LayoutSpec, key: LayoutElementKey, visib
     if (target) ensureBox(target);
   } else if (key.startsWith("text_annotation:")) {
     const target = el.text_annotations?.find((x) => x.id === key.slice("text_annotation:".length));
+    if (target) ensureBox(target);
+  } else if (key.startsWith("shape_annotation:")) {
+    const target = el.shape_annotations?.find((x) => x.id === key.slice("shape_annotation:".length));
     if (target) ensureBox(target);
   } else if (key.startsWith("panel:")) {
     const target = el.map_panels.find((p) => p.id === key.slice("panel:".length));
@@ -525,6 +556,67 @@ export function removeTextAnnotation(spec: LayoutSpec, id: string): LayoutSpec {
   const next = cloneSpec(spec);
   next.elements.text_annotations = (next.elements.text_annotations || []).filter((x) => x.id !== id);
   return next;
+}
+
+export function addShapeAnnotation(
+  spec: LayoutSpec,
+  shape: LayoutShapeKind,
+  partial: Partial<LayoutShapeAnnotation> = {}
+): { spec: LayoutSpec; id: string; key: LayoutElementKey } {
+  const next = cloneSpec(spec);
+  const list = next.elements.shape_annotations ? [...next.elements.shape_annotations] : [];
+  const id = partial.id || `${shape}_${Date.now().toString(36)}_${list.length + 1}`;
+  const entry: LayoutShapeAnnotation = {
+    id,
+    shape,
+    bbox: partial.bbox ? clampBbox(partial.bbox) : ([0.38, 0.38, 0.58, 0.56] as LayoutBBox),
+    visible: partial.visible ?? true,
+    stroke_color: partial.stroke_color ?? "#d64541",
+    line_width: partial.line_width ?? (shape === "arrow" ? 1.4 : 1.8),
+    line_style: partial.line_style ?? "solid",
+    fill_color: partial.fill_color ?? "none",
+    ...(shape === "arrow"
+      ? {
+          arrow_direction: partial.arrow_direction ?? "tr",
+          arrow_head_style: partial.arrow_head_style ?? "triangle",
+          arrow_head_size: partial.arrow_head_size ?? 8,
+        }
+      : {}),
+  };
+  list.push(entry);
+  next.elements.shape_annotations = list;
+  return { spec: next, id, key: `shape_annotation:${id}` };
+}
+
+export function updateShapeAnnotation(
+  spec: LayoutSpec,
+  id: string,
+  patch: Partial<LayoutShapeAnnotation>
+): LayoutSpec {
+  const next = cloneSpec(spec);
+  const list = next.elements.shape_annotations;
+  if (!list) return next;
+  const target = list.find((x) => x.id === id);
+  if (!target) return next;
+  Object.assign(target, patch);
+  return next;
+}
+
+export function removeShapeAnnotation(spec: LayoutSpec, id: string): LayoutSpec {
+  const next = cloneSpec(spec);
+  next.elements.shape_annotations = (next.elements.shape_annotations || []).filter((x) => x.id !== id);
+  return next;
+}
+
+export function nudgeElementBbox(
+  spec: LayoutSpec,
+  key: LayoutElementKey,
+  dx: number,
+  dyScreen: number
+): LayoutSpec {
+  const item = listEditableElements(spec).find((el) => el.key === key);
+  if (!item?.bbox) return spec;
+  return setElementBbox(spec, key, moveBbox(item.bbox, dx, dyScreen));
 }
 
 export function restoreInitialElements(spec: LayoutSpec): LayoutSpec {

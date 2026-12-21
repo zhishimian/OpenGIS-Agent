@@ -21,33 +21,45 @@ import {
 import { api, buildAuthedUrl } from "../api/client";
 import { useStudioStore } from "../store/useStudioStore";
 import type {
+  LayoutArrowDirection,
+  LayoutArrowHeadStyle,
   LayoutBBox,
+  LayoutCanvasPreset,
   LayoutFontFamily,
+  LayoutLineStyle,
   LayoutNorthStyle,
   LayoutScaleStyle,
   LayoutSpec,
   LayoutTextAlign,
   LayoutTextBgMode,
+  LayoutTickSides,
   OpenedLayoutProject,
   SavedLayoutItem,
 } from "../types/studio";
 import {
+  CANVAS_PRESETS,
   FONT_FAMILY_OPTIONS,
+  addShapeAnnotation,
   addTextAnnotation,
   commitLayoutChange,
   createLayoutHistory,
   listEditableElements,
+  nudgeElementBbox,
   redoLayout,
+  removeShapeAnnotation,
   removeTextAnnotation,
   restoreInitialElements,
   setElementBbox,
   setElementVisible,
   undoLayout,
+  updateShapeAnnotation,
   updateTextAnnotation,
   cloneSpec,
   type LayoutElementKey,
   type LayoutHistoryState,
 } from "../utils/layoutCoords";
+import { NORTH_STYLE_OPTIONS, SCALE_STYLE_OPTIONS } from "../utils/cartographyOptions";
+import { CONTINUOUS_RASTER_RAMPS, DISCRETE_RASTER_RAMPS, getContinuousCss, getDiscreteColors } from "../utils/rasterPalettes";
 import { LayoutEditorOverlay } from "./LayoutEditorOverlay";
 
 function formatSavedAt(iso: string): string {
@@ -90,6 +102,12 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
   } | null>(null);
   const [selectedElementKey, setSelectedElementKey] = useState<LayoutElementKey>("title");
   const [exportPreset, setExportPreset] = useState<"png" | "png_svg">("png");
+  const [exportFormats, setExportFormats] = useState<string[]>(["png", "svg"]);
+  const [pageSetupOpen, setPageSetupOpen] = useState(false);
+  const [panelCmapOpen, setPanelCmapOpen] = useState(false);
+  const [lastExportFiles, setLastExportFiles] = useState<Record<string, string>>({});
+  const [newLabelFrom, setNewLabelFrom] = useState("");
+  const [newLabelTo, setNewLabelTo] = useState("");
   const [rerendering, setRerendering] = useState(false);
   const [renderStamp, setRenderStamp] = useState<number>(0);
   const [openedProject, setOpenedProject] = useState<OpenedLayoutProject | null>(null);
@@ -129,7 +147,7 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
     }
   }, [current?.id, current?.png_path, current?.svg_path]);
 
-  // Keyboard shortcuts for Undo / Redo while editing layout
+  // Keyboard shortcuts for Undo / Redo / Nudge / Delete while editing layout
   useEffect(() => {
     if (!layoutEditing) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -141,11 +159,37 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
           if (!prev) return prev;
           return e.shiftKey ? redoLayout(prev) : undoLayout(prev);
         });
+        return;
+      }
+      if (!selectedElementKey || !layoutHistory) return;
+      const step = e.shiftKey ? 0.01 : 0.002;
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        applySpecChange(nudgeElementBbox(layoutHistory.present, selectedElementKey, -step, 0));
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        applySpecChange(nudgeElementBbox(layoutHistory.present, selectedElementKey, step, 0));
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        applySpecChange(nudgeElementBbox(layoutHistory.present, selectedElementKey, 0, -step));
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        applySpecChange(nudgeElementBbox(layoutHistory.present, selectedElementKey, 0, step));
+      } else if (e.key === "Delete" || e.key === "Backspace") {
+        if (selectedElementKey.startsWith("text_annotation:")) {
+          e.preventDefault();
+          applySpecChange(removeTextAnnotation(layoutHistory.present, selectedElementKey.slice("text_annotation:".length)));
+          setSelectedElementKey("title");
+        } else if (selectedElementKey.startsWith("shape_annotation:")) {
+          e.preventDefault();
+          applySpecChange(removeShapeAnnotation(layoutHistory.present, selectedElementKey.slice("shape_annotation:".length)));
+          setSelectedElementKey("title");
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [layoutEditing]);
+  }, [layoutEditing, selectedElementKey, layoutHistory]);
 
   const figureImgUrl = (path: string | null | undefined) =>
     path ? buildAuthedUrl("/api/figures/file", { path, _t: renderStamp || figures.length }) : "";
@@ -210,7 +254,7 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
 
   const handleRerender = async () => {
     if (!layoutHistory || !layoutMeta) return;
-    const formats = exportPreset === "png_svg" ? ["png", "svg"] : ["png"];
+    const formats = exportFormats.length > 0 ? exportFormats : exportPreset === "png_svg" ? ["png", "svg"] : ["png"];
     setRerendering(true);
     try {
       const res = await api.renderFigureLayout({
@@ -219,6 +263,7 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
         layout_spec: layoutHistory.present,
         formats,
       });
+      setLastExportFiles(res.files || {});
       setLayoutHistory((prev) =>
         prev
           ? { past: prev.past, present: cloneSpec(res.layout_spec), future: [] }
@@ -606,6 +651,9 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
     const curTextAnn = curKey.startsWith("text_annotation:")
       ? elems.text_annotations?.find((p) => p.id === curKey.slice("text_annotation:".length))
       : undefined;
+    const curShapeAnn = curKey.startsWith("shape_annotation:")
+      ? elems.shape_annotations?.find((p) => p.id === curKey.slice("shape_annotation:".length))
+      : undefined;
 
     const mirrorFirst = (next: LayoutSpec) => {
       if (next.elements.legends?.length) {
@@ -623,7 +671,8 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
     };
 
     return (
-      <aside className="w-72 bg-[#fbfbfa] border-l border-[#ecebe6] p-3 overflow-y-auto space-y-3 text-xs shrink-0">
+      <aside className="w-72 bg-[#fbfbfa] border-l border-[#ecebe6] flex flex-col text-xs shrink-0 overflow-hidden">
+        <div className="flex-1 overflow-y-auto p-3 space-y-3">
         <div className="flex items-center justify-between pb-2 border-b border-[#ecebe6]">
           <span className="font-medium text-[#181817]">布局属性</span>
           <div className="flex items-center gap-1">
@@ -660,17 +709,184 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            const added = addTextAnnotation(activeSpec);
-            applySpecChange(added.spec);
-            setSelectedElementKey(added.key);
-          }}
-          className="w-full h-7 rounded border border-dashed border-[#0f766e] bg-[#eaf5f3]/60 hover:bg-[#eaf5f3] text-[#0f766e] text-[11px] font-medium cursor-pointer"
-        >
-          + 添加文本框
-        </button>
+        <div className="grid grid-cols-3 gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              const added = addTextAnnotation(activeSpec);
+              applySpecChange(added.spec);
+              setSelectedElementKey(added.key);
+            }}
+            className="h-7 rounded border border-dashed border-[#0f766e] bg-[#eaf5f3]/60 hover:bg-[#eaf5f3] text-[#0f766e] text-[10.5px] font-medium cursor-pointer"
+          >
+            + 文本框
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const added = addShapeAnnotation(activeSpec, "rect");
+              applySpecChange(added.spec);
+              setSelectedElementKey(added.key);
+            }}
+            className="h-7 rounded border border-dashed border-[#d64541] bg-rose-50/70 hover:bg-rose-50 text-[#d64541] text-[10.5px] font-medium cursor-pointer"
+          >
+            + 高亮框
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const added = addShapeAnnotation(activeSpec, "arrow");
+              applySpecChange(added.spec);
+              setSelectedElementKey(added.key);
+            }}
+            className="h-7 rounded border border-dashed border-[#d64541] bg-rose-50/70 hover:bg-rose-50 text-[#d64541] text-[10.5px] font-medium cursor-pointer"
+          >
+            + 箭头
+          </button>
+        </div>
+
+        {/* Collapsible Page Setup & Export (default collapsed) */}
+        <div className="rounded border border-[#dfded8] bg-white overflow-hidden">
+          <button
+            type="button"
+            aria-expanded={pageSetupOpen}
+            onClick={() => setPageSetupOpen((v) => !v)}
+            className="w-full px-2.5 py-1.5 flex items-center justify-between text-[11px] font-medium text-[#181817] hover:bg-[#f4f4f1] cursor-pointer"
+          >
+            <span>画布尺寸与导出</span>
+            <span className="text-[10px] text-[#86847c]">{pageSetupOpen ? "收起 ▴" : `${activeSpec.canvas.width_mm}×${activeSpec.canvas.height_mm}mm ▾`}</span>
+          </button>
+          {pageSetupOpen && (
+            <div className="p-2.5 border-t border-[#ecebe6] space-y-2 text-[11px]">
+              <div className="space-y-1">
+                <label className="block text-[#86847c]">期刊 / 纸张预设</label>
+                <select
+                  aria-label="画布预设"
+                  value={activeSpec.canvas.preset || "custom"}
+                  onChange={(e) => {
+                    const pid = e.target.value as LayoutCanvasPreset;
+                    const preset = CANVAS_PRESETS.find((p) => p.id === pid);
+                    const next = cloneSpec(activeSpec);
+                    next.canvas.preset = pid;
+                    if (preset?.width_mm) {
+                      const ratio = activeSpec.canvas.height_mm / Math.max(1, activeSpec.canvas.width_mm);
+                      next.canvas.width_mm = preset.width_mm;
+                      next.canvas.height_mm = preset.keepAspect
+                        ? Number((preset.width_mm * ratio).toFixed(1))
+                        : (preset.height_mm ?? next.canvas.height_mm);
+                    }
+                    applySpecChange(next);
+                  }}
+                  className="w-full h-7 px-1.5 border border-[#dfded8] rounded bg-white text-[#181817]"
+                >
+                  {CANVAS_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <div className="space-y-0.5">
+                  <label className="block text-[#86847c]">宽 (mm)</label>
+                  <input
+                    type="number"
+                    min={40}
+                    max={600}
+                    step={0.5}
+                    value={activeSpec.canvas.width_mm}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (!Number.isFinite(v) || v <= 0) return;
+                      const next = cloneSpec(activeSpec);
+                      next.canvas.width_mm = v;
+                      next.canvas.preset = "custom";
+                      applySpecChange(next);
+                    }}
+                    className="w-full h-7 px-1.5 border border-[#dfded8] rounded tabular"
+                  />
+                </div>
+                <div className="space-y-0.5">
+                  <label className="block text-[#86847c]">高 (mm)</label>
+                  <input
+                    type="number"
+                    min={40}
+                    max={600}
+                    step={0.5}
+                    value={activeSpec.canvas.height_mm}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (!Number.isFinite(v) || v <= 0) return;
+                      const next = cloneSpec(activeSpec);
+                      next.canvas.height_mm = v;
+                      next.canvas.preset = "custom";
+                      applySpecChange(next);
+                    }}
+                    className="w-full h-7 px-1.5 border border-[#dfded8] rounded tabular"
+                  />
+                </div>
+              </div>
+              <div className="space-y-1">
+                <label className="block text-[#86847c]">分辨率 (DPI)</label>
+                <select
+                  aria-label="导出 DPI"
+                  value={activeSpec.canvas.dpi}
+                  onChange={(e) => {
+                    const next = cloneSpec(activeSpec);
+                    next.canvas.dpi = Number(e.target.value);
+                    applySpecChange(next);
+                  }}
+                  className="w-full h-7 px-1.5 border border-[#dfded8] rounded bg-white"
+                >
+                  <option value={150}>150 DPI（快速预览）</option>
+                  <option value={300}>300 DPI（期刊标准）</option>
+                  <option value={600}>600 DPI（高清印刷）</option>
+                </select>
+              </div>
+              <div className="space-y-1">
+                <span className="block text-[#86847c]">导出格式</span>
+                <div className="flex flex-wrap gap-2">
+                  {(["png", "svg", "pdf", "tiff"] as const).map((fmt) => {
+                    const checked = exportFormats.includes(fmt);
+                    return (
+                      <label key={fmt} className="inline-flex items-center gap-1 cursor-pointer uppercase">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            setExportFormats((prev) =>
+                              e.target.checked
+                                ? [...new Set([...prev, fmt])]
+                                : prev.length > 1
+                                  ? prev.filter((x) => x !== fmt)
+                                  : prev
+                            );
+                          }}
+                          className="accent-[#b52a24]"
+                        />
+                        {fmt}
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+              {Object.keys(lastExportFiles).length > 0 && (
+                <div className="pt-1 border-t border-[#ecebe6] flex flex-wrap gap-1.5">
+                  {Object.entries(lastExportFiles).map(([fmt, fpath]) => (
+                    <a
+                      key={fmt}
+                      href={buildAuthedUrl("/api/figures/file", { path: fpath })}
+                      download={`map.${fmt}`}
+                      className="px-1.5 py-0.5 rounded bg-[#f4f4f1] hover:bg-[#e6e5df] text-[#181817] uppercase text-[10px]"
+                    >
+                      下载 {fmt}
+                    </a>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
 
         {(layoutMeta?.scriptMissing || (layoutMeta?.missingInputs?.length ?? 0) > 0) && (
           <div className="p-2 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[11px] space-y-1">
@@ -785,6 +1001,149 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
                   </div>
                 </div>
               </>
+            )}
+
+            {curShapeAnn && (
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-[#86847c]">描边色</label>
+                    <input
+                      type="color"
+                      value={curShapeAnn.stroke_color || "#d64541"}
+                      onChange={(e) => applySpecChange(updateShapeAnnotation(activeSpec, curShapeAnn.id, { stroke_color: e.target.value }))}
+                      className="w-full h-7 p-0.5 border border-[#dfded8] rounded bg-white cursor-pointer"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-[#86847c]">线宽</label>
+                    <input
+                      type="number"
+                      min={0.5}
+                      max={8}
+                      step={0.2}
+                      value={curShapeAnn.line_width}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (Number.isFinite(v) && v > 0) {
+                          applySpecChange(updateShapeAnnotation(activeSpec, curShapeAnn.id, { line_width: v }));
+                        }
+                      }}
+                      className="w-full h-7 px-2 border border-[#dfded8] rounded bg-white tabular"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-[#86847c]">线型</label>
+                    <select
+                      value={curShapeAnn.line_style}
+                      onChange={(e) =>
+                        applySpecChange(
+                          updateShapeAnnotation(activeSpec, curShapeAnn.id, { line_style: e.target.value as LayoutLineStyle })
+                        )
+                      }
+                      className="w-full h-7 px-1.5 border border-[#dfded8] rounded bg-white"
+                    >
+                      <option value="solid">实线</option>
+                      <option value="dashed">虚线</option>
+                    </select>
+                  </div>
+                  {curShapeAnn.shape === "arrow" ? (
+                    <div className="space-y-1">
+                      <label className="block text-[11px] text-[#86847c]">箭头方向</label>
+                      <select
+                        value={curShapeAnn.arrow_direction || "tr"}
+                        onChange={(e) =>
+                          applySpecChange(
+                            updateShapeAnnotation(activeSpec, curShapeAnn.id, {
+                              arrow_direction: e.target.value as LayoutArrowDirection,
+                            })
+                          )
+                        }
+                        className="w-full h-7 px-1.5 border border-[#dfded8] rounded bg-white"
+                      >
+                        <option value="tr">左下 → 右上</option>
+                        <option value="tl">右下 → 左上</option>
+                        <option value="br">左上 → 右下</option>
+                        <option value="bl">右上 → 左下</option>
+                      </select>
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      <label className="block text-[11px] text-[#86847c]">填充</label>
+                      <select
+                        value={curShapeAnn.fill_color === "none" ? "none" : "tint"}
+                        onChange={(e) =>
+                          applySpecChange(
+                            updateShapeAnnotation(activeSpec, curShapeAnn.id, {
+                              fill_color: e.target.value === "none" ? "none" : curShapeAnn.stroke_color || "#d64541",
+                            })
+                          )
+                        }
+                        className="w-full h-7 px-1.5 border border-[#dfded8] rounded bg-white"
+                      >
+                        <option value="none">透明无填充</option>
+                        <option value="tint">淡色填充</option>
+                      </select>
+                    </div>
+                  )}
+                </div>
+                {curShapeAnn.shape === "arrow" && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <label className="block text-[11px] text-[#86847c]">箭头样式</label>
+                      <select
+                        aria-label="箭头样式"
+                        value={curShapeAnn.arrow_head_style || "triangle"}
+                        onChange={(e) =>
+                          applySpecChange(
+                            updateShapeAnnotation(activeSpec, curShapeAnn.id, {
+                              arrow_head_style: e.target.value as LayoutArrowHeadStyle,
+                            })
+                          )
+                        }
+                        className="w-full h-7 px-1.5 border border-[#dfded8] rounded bg-white"
+                      >
+                        <option value="triangle">实心三角</option>
+                        <option value="open">双线开放</option>
+                        <option value="double">双向三角</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-[11px] text-[#86847c]">
+                        箭头大小 ({curShapeAnn.arrow_head_size ?? 8})
+                      </label>
+                      <input
+                        type="range"
+                        aria-label="箭头大小"
+                        min={4}
+                        max={24}
+                        step={1}
+                        value={curShapeAnn.arrow_head_size ?? 8}
+                        onChange={(e) =>
+                          applySpecChange(
+                            updateShapeAnnotation(activeSpec, curShapeAnn.id, {
+                              arrow_head_size: Number(e.target.value),
+                            })
+                          )
+                        }
+                        className="w-full accent-[#d64541] mt-1.5"
+                      />
+                    </div>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    applySpecChange(removeShapeAnnotation(activeSpec, curShapeAnn.id));
+                    setSelectedElementKey("title");
+                  }}
+                  className="w-full h-7 rounded border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] cursor-pointer"
+                >
+                  删除此图形标注
+                </button>
+              </div>
             )}
 
             {curTextAnn && (
@@ -949,6 +1308,115 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
                     className="w-full h-7 px-2 border border-[#dfded8] rounded bg-white text-[#181817] tabular"
                   />
                 </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-[#86847c]">列数</label>
+                    <select
+                      aria-label="图例列数"
+                      value={String((curLegendInst ? curLegendInst.ncol : elems.legend.ncol) ?? 1)}
+                      onChange={(e) => {
+                        const ncol = Number(e.target.value);
+                        const next = cloneSpec(activeSpec);
+                        if (curLegendInst) {
+                          const target = next.elements.legends?.find((x) => x.id === curLegendInst.id);
+                          if (target) target.ncol = ncol;
+                          mirrorFirst(next);
+                        } else {
+                          next.elements.legend.ncol = ncol;
+                        }
+                        applySpecChange(next);
+                      }}
+                      className="w-full h-7 px-1.5 border border-[#dfded8] rounded bg-white"
+                    >
+                      <option value="1">1 列</option>
+                      <option value="2">2 列</option>
+                      <option value="3">3 列</option>
+                      <option value="4">4 列</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1 pt-5">
+                    <label className="inline-flex items-center gap-1.5 text-[11px] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean((curLegendInst ? curLegendInst.frameon : elems.legend.frameon) ?? true)}
+                        onChange={(e) => {
+                          const next = cloneSpec(activeSpec);
+                          if (curLegendInst) {
+                            const target = next.elements.legends?.find((x) => x.id === curLegendInst.id);
+                            if (target) target.frameon = e.target.checked;
+                            mirrorFirst(next);
+                          } else {
+                            next.elements.legend.frameon = e.target.checked;
+                          }
+                          applySpecChange(next);
+                        }}
+                        className="accent-[#0f766e]"
+                      />
+                      显示边框
+                    </label>
+                  </div>
+                </div>
+                <div className="space-y-1 pt-1 border-t border-[#ecebe6]">
+                  <span className="block text-[10px] text-[#86847c]">图例项改名（原名 → 新名）</span>
+                  <div className="flex gap-1">
+                    <input
+                      value={newLabelFrom}
+                      onChange={(e) => setNewLabelFrom(e.target.value)}
+                      placeholder="原名"
+                      className="w-1/2 h-6 px-1.5 border border-[#dfded8] rounded bg-white text-[10px]"
+                    />
+                    <input
+                      value={newLabelTo}
+                      onChange={(e) => setNewLabelTo(e.target.value)}
+                      placeholder="新名"
+                      className="w-1/2 h-6 px-1.5 border border-[#dfded8] rounded bg-white text-[10px]"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const f = newLabelFrom.trim();
+                      const t = newLabelTo.trim();
+                      if (!f || !t) return;
+                      const next = cloneSpec(activeSpec);
+                      const target = curLegendInst
+                        ? next.elements.legends?.find((x) => x.id === curLegendInst.id)
+                        : next.elements.legend;
+                      if (target) {
+                        target.label_overrides = { ...(target.label_overrides || {}), [f]: t };
+                        if (curLegendInst) mirrorFirst(next);
+                        applySpecChange(next);
+                      }
+                      setNewLabelFrom("");
+                      setNewLabelTo("");
+                    }}
+                    className="w-full h-6 rounded border border-[#dfded8] bg-white hover:bg-[#f4f4f1] text-[10px] cursor-pointer"
+                  >
+                    + 添加映射
+                  </button>
+                  {Object.entries((curLegendInst ? curLegendInst.label_overrides : elems.legend.label_overrides) || {}).map(([k, v]) => (
+                    <div key={k} className="flex items-center justify-between text-[10px] bg-white px-1.5 py-0.5 rounded border border-[#ecebe6]">
+                      <span className="truncate">{k} → {v}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = cloneSpec(activeSpec);
+                          const target = curLegendInst
+                            ? next.elements.legends?.find((x) => x.id === curLegendInst.id)
+                            : next.elements.legend;
+                          if (target?.label_overrides) {
+                            delete target.label_overrides[k];
+                            if (curLegendInst) mirrorFirst(next);
+                            applySpecChange(next);
+                          }
+                        }}
+                        className="text-rose-600 cursor-pointer ml-1"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                </div>
               </>
             )}
 
@@ -996,6 +1464,115 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
                     className="w-full h-7 px-2 border border-[#dfded8] rounded bg-white text-[#181817] tabular"
                   />
                 </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-[#86847c]">列数</label>
+                    <select
+                      aria-label="图例列数"
+                      value={String((curLegendInst ? curLegendInst.ncol : elems.legend.ncol) ?? 1)}
+                      onChange={(e) => {
+                        const ncol = Number(e.target.value);
+                        const next = cloneSpec(activeSpec);
+                        if (curLegendInst) {
+                          const target = next.elements.legends?.find((x) => x.id === curLegendInst.id);
+                          if (target) target.ncol = ncol;
+                          mirrorFirst(next);
+                        } else {
+                          next.elements.legend.ncol = ncol;
+                        }
+                        applySpecChange(next);
+                      }}
+                      className="w-full h-7 px-1.5 border border-[#dfded8] rounded bg-white"
+                    >
+                      <option value="1">1 列</option>
+                      <option value="2">2 列</option>
+                      <option value="3">3 列</option>
+                      <option value="4">4 列</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1 pt-5">
+                    <label className="inline-flex items-center gap-1.5 text-[11px] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean((curLegendInst ? curLegendInst.frameon : elems.legend.frameon) ?? true)}
+                        onChange={(e) => {
+                          const next = cloneSpec(activeSpec);
+                          if (curLegendInst) {
+                            const target = next.elements.legends?.find((x) => x.id === curLegendInst.id);
+                            if (target) target.frameon = e.target.checked;
+                            mirrorFirst(next);
+                          } else {
+                            next.elements.legend.frameon = e.target.checked;
+                          }
+                          applySpecChange(next);
+                        }}
+                        className="accent-[#0f766e]"
+                      />
+                      显示边框
+                    </label>
+                  </div>
+                </div>
+                <div className="space-y-1 pt-1 border-t border-[#ecebe6]">
+                  <span className="block text-[10px] text-[#86847c]">图例项改名（原名 → 新名）</span>
+                  <div className="flex gap-1">
+                    <input
+                      value={newLabelFrom}
+                      onChange={(e) => setNewLabelFrom(e.target.value)}
+                      placeholder="原名"
+                      className="w-1/2 h-6 px-1.5 border border-[#dfded8] rounded bg-white text-[10px]"
+                    />
+                    <input
+                      value={newLabelTo}
+                      onChange={(e) => setNewLabelTo(e.target.value)}
+                      placeholder="新名"
+                      className="w-1/2 h-6 px-1.5 border border-[#dfded8] rounded bg-white text-[10px]"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const f = newLabelFrom.trim();
+                      const t = newLabelTo.trim();
+                      if (!f || !t) return;
+                      const next = cloneSpec(activeSpec);
+                      const target = curLegendInst
+                        ? next.elements.legends?.find((x) => x.id === curLegendInst.id)
+                        : next.elements.legend;
+                      if (target) {
+                        target.label_overrides = { ...(target.label_overrides || {}), [f]: t };
+                        if (curLegendInst) mirrorFirst(next);
+                        applySpecChange(next);
+                      }
+                      setNewLabelFrom("");
+                      setNewLabelTo("");
+                    }}
+                    className="w-full h-6 rounded border border-[#dfded8] bg-white hover:bg-[#f4f4f1] text-[10px] cursor-pointer"
+                  >
+                    + 添加映射
+                  </button>
+                  {Object.entries((curLegendInst ? curLegendInst.label_overrides : elems.legend.label_overrides) || {}).map(([k, v]) => (
+                    <div key={k} className="flex items-center justify-between text-[10px] bg-white px-1.5 py-0.5 rounded border border-[#ecebe6]">
+                      <span className="truncate">{k} → {v}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = cloneSpec(activeSpec);
+                          const target = curLegendInst
+                            ? next.elements.legends?.find((x) => x.id === curLegendInst.id)
+                            : next.elements.legend;
+                          if (target?.label_overrides) {
+                            delete target.label_overrides[k];
+                            if (curLegendInst) mirrorFirst(next);
+                            applySpecChange(next);
+                          }
+                        }}
+                        className="text-rose-600 cursor-pointer ml-1"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                </div>
               </>
             )}
 
@@ -1033,6 +1610,89 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
                     className="w-full h-7 px-2 border border-[#dfded8] rounded bg-white text-[#181817] tabular"
                   />
                 </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] text-[#86847c]">刻度字号 (pt)</label>
+                  <input
+                    type="number"
+                    min={5}
+                    max={28}
+                    step={0.5}
+                    value={curColorbarInst.tick_fontsize ?? 8.5}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (!Number.isFinite(v) || v <= 0) return;
+                      const next = cloneSpec(activeSpec);
+                      const target = next.elements.colorbars?.find((x) => x.id === curColorbarInst.id);
+                      if (target) target.tick_fontsize = v;
+                      applySpecChange(next);
+                    }}
+                    className="w-full h-7 px-2 border border-[#dfded8] rounded bg-white text-[#181817] tabular"
+                  />
+                </div>
+                <div className="rounded border border-[#dfded8] bg-white overflow-hidden">
+                  <button
+                    type="button"
+                    aria-expanded={panelCmapOpen}
+                    onClick={() => setPanelCmapOpen((v) => !v)}
+                    className="w-full px-2 py-1.5 flex items-center justify-between text-[11px] text-[#181817] hover:bg-[#f4f4f1] cursor-pointer"
+                  >
+                    <span>覆写色带（0 Token）</span>
+                    <span className="text-[10px] text-[#86847c] truncate max-w-[100px]">
+                      {curColorbarInst.colormap || "原配色"} {panelCmapOpen ? "▴" : "▾"}
+                    </span>
+                  </button>
+                  {panelCmapOpen && (
+                    <div className="p-2 border-t border-[#ecebe6] space-y-1.5 max-h-48 overflow-y-auto">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = cloneSpec(activeSpec);
+                          const target = next.elements.colorbars?.find((x) => x.id === curColorbarInst.id);
+                          if (target) target.colormap = null;
+                          applySpecChange(next);
+                        }}
+                        className={`w-full px-2 py-1 rounded text-[10.5px] border text-left cursor-pointer ${
+                          !curColorbarInst.colormap ? "border-[#0f766e] bg-[#eaf5f3] text-[#0f766e] font-medium" : "border-[#dfded8] bg-white hover:bg-[#f4f4f1]"
+                        }`}
+                      >
+                        保持原配色
+                      </button>
+                      <div className="grid grid-cols-2 gap-1">
+                        {[...CONTINUOUS_RASTER_RAMPS, ...DISCRETE_RASTER_RAMPS].map((r) => {
+                          const isSel = curColorbarInst.colormap === r.id;
+                          const disc = getDiscreteColors(r.id);
+                          return (
+                            <button
+                              key={r.id}
+                              type="button"
+                              title={`${r.id} · ${r.label}`}
+                              onClick={() => {
+                                const next = cloneSpec(activeSpec);
+                                const target = next.elements.colorbars?.find((x) => x.id === curColorbarInst.id);
+                                if (target) target.colormap = r.id;
+                                applySpecChange(next);
+                              }}
+                              className={`p-1 rounded border text-left cursor-pointer ${
+                                isSel ? "border-[#0f766e] ring-1 ring-[#0f766e]/40 bg-[#eaf5f3]/40" : "border-[#e7ece9] hover:border-[#cbd5d0]"
+                              }`}
+                            >
+                              {disc ? (
+                                <div className="h-2.5 w-full rounded-[1px] overflow-hidden flex">
+                                  {disc.slice(0, 6).map((c, idx) => (
+                                    <span key={idx} className="flex-1 h-full" style={{ background: c }} />
+                                  ))}
+                                </div>
+                              ) : (
+                                <div className="h-2.5 w-full rounded-[1px]" style={{ background: getContinuousCss(r.id) }} />
+                              )}
+                              <div className="text-[9.5px] truncate mt-0.5 text-[#4b5b63]">{r.label}</div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
                 <div className="text-[10px] text-[#86847c]">可在画布直接拖拽色条位置或拉伸四角调节粗细</div>
               </>
             )}
@@ -1055,11 +1715,11 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
                   }}
                   className="w-full h-7 px-2 border border-[#dfded8] rounded bg-white text-[#181817]"
                 >
-                  <option value="compass_star">罗盘星</option>
-                  <option value="sleek_needle">细针</option>
-                  <option value="chevron">斜角箭头</option>
-                  <option value="line_arrow">极简线框</option>
-                  <option value="none">无</option>
+                  {NORTH_STYLE_OPTIONS.map(([val, label]) => (
+                    <option key={val} value={val}>
+                      {label}
+                    </option>
+                  ))}
                 </select>
               </div>
             )}
@@ -1082,16 +1742,162 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
                   }}
                   className="w-full h-7 px-2 border border-[#dfded8] rounded bg-white text-[#181817]"
                 >
-                  <option value="cartographic">经典分段</option>
-                  <option value="ticked">刻度线</option>
-                  <option value="double_box">双层棋盘</option>
-                  <option value="none">无</option>
+                  {SCALE_STYLE_OPTIONS.map(([val, label]) => (
+                    <option key={val} value={val}>
+                      {label}
+                    </option>
+                  ))}
                 </select>
               </div>
             )}
 
-            {curPanel && curPanel.crs && (
-              <div className="text-[11px] text-[#86847c] font-mono break-all">CRS: {curPanel.crs}</div>
+            {curPanel && (
+              <div className="space-y-2">
+                {curPanel.crs && (
+                  <div className="text-[11px] text-[#86847c] font-mono break-all">CRS: {curPanel.crs}</div>
+                )}
+                <label className="flex items-center gap-2 text-[11px] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={curPanel.show_graticule ?? true}
+                    onChange={(e) => {
+                      const next = cloneSpec(activeSpec);
+                      const target = next.elements.map_panels.find((p) => p.id === curPanel.id);
+                      if (target) target.show_graticule = e.target.checked;
+                      applySpecChange(next);
+                    }}
+                    className="accent-[#0f766e]"
+                  />
+                  显示经纬网
+                </label>
+                <div className="space-y-1">
+                  <label className="block text-[11px] text-[#86847c]">刻度位置</label>
+                  <select
+                    aria-label="刻度位置"
+                    value={curPanel.tick_sides || "bl"}
+                    onChange={(e) => {
+                      const next = cloneSpec(activeSpec);
+                      const target = next.elements.map_panels.find((p) => p.id === curPanel.id);
+                      if (target) target.tick_sides = e.target.value as LayoutTickSides;
+                      applySpecChange(next);
+                    }}
+                    className="w-full h-7 px-1.5 border border-[#dfded8] rounded bg-white"
+                  >
+                    <option value="bl">仅左下</option>
+                    <option value="all">四边</option>
+                    <option value="none">隐藏刻度</option>
+                  </select>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-[#86847c]">刻度字号</label>
+                    <input
+                      type="number"
+                      min={5}
+                      max={24}
+                      step={0.5}
+                      value={curPanel.tick_fontsize ?? 8.5}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (!Number.isFinite(v) || v <= 0) return;
+                        const next = cloneSpec(activeSpec);
+                        const target = next.elements.map_panels.find((p) => p.id === curPanel.id);
+                        if (target) target.tick_fontsize = v;
+                        applySpecChange(next);
+                      }}
+                      className="w-full h-7 px-2 border border-[#dfded8] rounded bg-white tabular"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-[#86847c]">图框线宽</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={4}
+                      step={0.2}
+                      value={curPanel.frame_linewidth ?? 0.8}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (!Number.isFinite(v) || v < 0) return;
+                        const next = cloneSpec(activeSpec);
+                        const target = next.elements.map_panels.find((p) => p.id === curPanel.id);
+                        if (target) target.frame_linewidth = v;
+                        applySpecChange(next);
+                      }}
+                      className="w-full h-7 px-2 border border-[#dfded8] rounded bg-white tabular"
+                    />
+                  </div>
+                </div>
+                <div className="rounded border border-[#dfded8] bg-white overflow-hidden">
+                  <button
+                    type="button"
+                    aria-expanded={panelCmapOpen}
+                    onClick={() => setPanelCmapOpen((v) => !v)}
+                    className="w-full px-2 py-1.5 flex items-center justify-between text-[11px] text-[#181817] hover:bg-[#f4f4f1] cursor-pointer"
+                  >
+                    <span>覆写色带（0 Token）</span>
+                    <span className="text-[10px] text-[#86847c] truncate max-w-[100px]">
+                      {curPanel.colormap || "原配色"} {panelCmapOpen ? "▴" : "▾"}
+                    </span>
+                  </button>
+                  {panelCmapOpen && (
+                    <div className="p-2 border-t border-[#ecebe6] space-y-1.5 max-h-48 overflow-y-auto">
+                      {(elems.colorbars?.length ?? 0) > 1 && (
+                        <div className="px-1.5 py-1 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[10px]">
+                          多图层叠加时请选中对应色条分别换色
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = cloneSpec(activeSpec);
+                          const target = next.elements.map_panels.find((p) => p.id === curPanel.id);
+                          if (target) target.colormap = null;
+                          applySpecChange(next);
+                        }}
+                        className={`w-full px-2 py-1 rounded text-[10.5px] border text-left cursor-pointer ${
+                          !curPanel.colormap ? "border-[#0f766e] bg-[#eaf5f3] text-[#0f766e] font-medium" : "border-[#dfded8] bg-white hover:bg-[#f4f4f1]"
+                        }`}
+                      >
+                        保持原配色
+                      </button>
+                      <div className="grid grid-cols-2 gap-1">
+                        {[...CONTINUOUS_RASTER_RAMPS, ...DISCRETE_RASTER_RAMPS].map((r) => {
+                          const isSel = curPanel.colormap === r.id;
+                          const disc = getDiscreteColors(r.id);
+                          return (
+                            <button
+                              key={r.id}
+                              type="button"
+                              title={`${r.id} · ${r.label}`}
+                              onClick={() => {
+                                const next = cloneSpec(activeSpec);
+                                const target = next.elements.map_panels.find((p) => p.id === curPanel.id);
+                                if (target) target.colormap = r.id;
+                                applySpecChange(next);
+                              }}
+                              className={`p-1 rounded border text-left cursor-pointer ${
+                                isSel ? "border-[#0f766e] ring-1 ring-[#0f766e]/40 bg-[#eaf5f3]/40" : "border-[#e7ece9] hover:border-[#cbd5d0]"
+                              }`}
+                            >
+                              {disc ? (
+                                <div className="h-2.5 w-full rounded-[1px] overflow-hidden flex">
+                                  {disc.slice(0, 6).map((c, idx) => (
+                                    <span key={idx} className="flex-1 h-full" style={{ background: c }} />
+                                  ))}
+                                </div>
+                              ) : (
+                                <div className="h-2.5 w-full rounded-[1px]" style={{ background: getContinuousCss(r.id) }} />
+                              )}
+                              <div className="text-[9.5px] truncate mt-0.5 text-[#4b5b63]">{r.label}</div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
             )}
 
             {selectedSummary.bbox && (
@@ -1102,16 +1908,22 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
           </div>
         )}
 
-        {/* Rerender & Save controls */}
-        <div className="space-y-2 pt-3 border-t border-[#ecebe6]">
+        </div>
+
+        {/* Sticky Rerender & Save controls */}
+        <div className="sticky bottom-0 bg-[#fbfbfa] p-3 border-t border-[#ecebe6] space-y-2 shrink-0">
           <div className="space-y-1">
             <label htmlFor="layout-export-preset" className="block text-[11px] text-[#86847c]">
-              导出模式
+              快速模式
             </label>
             <select
               id="layout-export-preset"
               value={exportPreset}
-              onChange={(e) => setExportPreset(e.target.value as "png" | "png_svg")}
+              onChange={(e) => {
+                const mode = e.target.value as "png" | "png_svg";
+                setExportPreset(mode);
+                setExportFormats(mode === "png_svg" ? ["png", "svg"] : ["png"]);
+              }}
               className="w-full h-7 px-2 border border-[#dfded8] rounded bg-white text-[#181817]"
             >
               <option value="png">快速预览 PNG</option>

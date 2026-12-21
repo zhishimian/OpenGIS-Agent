@@ -1,4 +1,9 @@
 import { BASEMAP_GROUPS, type StudioPreferences } from "../types/studio";
+import {
+  LABEL_LANGUAGE_OPTIONS,
+  NORTH_STYLE_OPTIONS,
+  SCALE_STYLE_OPTIONS,
+} from "../utils/cartographyOptions";
 
 export const initialPreferences: StudioPreferences = {
   north_style: "compass_star", scale_style: "cartographic", label_language: "随任务",
@@ -45,9 +50,9 @@ export function PreferenceQuestions({ step, value, onChange }: {
   const showGraticule = value.show_graticule !== false;
   return <div className="space-y-5 p-5">
     {step === 1 ? <>
-      {field("north_style", "喜欢哪一种指北针？", [["compass_star", "罗盘星"], ["sleek_needle", "细针"], ["chevron", "人字箭头"], ["line_arrow", "线形箭头"], ["none", "无"]], "north")}
-      {field("scale_style", "比例尺用哪种画法？", [["cartographic", "单排分段"], ["double_box", "双排方格"], ["ticked", "线式刻度"], ["none", "无"]], "scale")}
-      {field("label_language", "成图的标题和标注用什么语言？", [["随任务", "随任务"], ["中文", "中文"], ["英文", "英文"], ["中英双语", "中英双语"]])}
+      {field("north_style", "喜欢哪一种指北针？", NORTH_STYLE_OPTIONS, "north")}
+      {field("scale_style", "比例尺用哪种画法？", SCALE_STYLE_OPTIONS, "scale")}
+      {field("label_language", "成图的标题和标注用什么语言？", LABEL_LANGUAGE_OPTIONS)}
       <Choices
         question="成图是否包含图题？"
         options={[["show", "显示图题"], ["hide", "无图题（科研论文图）"]] as const}
