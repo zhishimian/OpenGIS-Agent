@@ -43,4 +43,8 @@ Read **ONLY the single booklet + single short script** for your current map type
   - **Skeleton Integrity**: When you use `create_study_area_layout`, `create_composite_layout`, or `create_thematic_layout`, draw directly inside the returned axes (`ax_macro`, `ax_region`, `ax_main`, `ax_cbar`, `ax_legend`, `stat_axes`) and NEVER override them with `ax.set_position(...)` or extra `fig.add_axes(...)`. Keep city/place labels inside or adjacent to their own polygon (`<= 14 pt` offset) with `withStroke` halo rather than letting `adjustText` fling names into the sea.
   - Stop and deliver once `layout_diagnostics` warnings are clear and no overlap/clipping exists — do NOT burn extra turns chasing subjective tint tweaks (users have editable SVG).
 
-For Studio figures, apply the current task's explicit choices first, then saved cartography preferences (`north_style`, `scale_style`), then defaults above.
+For Studio figures, apply the current task's explicit choices first, then saved `workspace_context.cartography_preferences` (`north_style`, `scale_style`, `label_language`, `show_title`, `show_graticule`), then defaults above:
+- When `show_title` is `false`: do **not** call `fig.suptitle()` or leave blank top-margin space for a title (multi-panel figures keep only necessary `(a)/(b)` panel badges).
+- When `north_style == "none"`: omit the north arrow (`north=False` or `north_style="none"`).
+- When `scale_style == "none"`: omit the scale bar (`scalebar=False` or `scale_style="none"`).
+- When `show_graticule` is `false`: omit the graticule frame (`graticule=False`).
