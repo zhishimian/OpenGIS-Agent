@@ -15,6 +15,7 @@ from gis_agent.runtime.probe import probe_launcher
 from gis_agent.skills import skill_index
 from gis_agent.tools.arcgis_tool import make_arcgis_tools
 from gis_agent.tools.base import Tool
+from gis_agent.tools.data_fetcher import make_data_fetcher_tool
 from gis_agent.tools.qgis_alg import make_run_qgis_tool
 from gis_agent.tools.qgis_python import make_qgis_python_tools
 
@@ -120,6 +121,7 @@ def build_harness_tools(project: Path, *, enable_python: bool = True) -> dict[st
         },
         function=lambda manifest_path: _check_cartography_figure(manifest_path),
     )
+    tools["fetch_gis_data"] = make_data_fetcher_tool(config.output_root / "_data_cache")
 
     if config.qgis is not None:
         try:

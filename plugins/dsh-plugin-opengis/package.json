@@ -1,7 +1,7 @@
 {
   "name": "dsh-plugin-opengis",
-  "version": "9.2.2",
-  "description": "DeepSeek Harness (dsh) plugin integrating OpenGIS-Agent MCP tools (GeoPython, QGIS, ArcGIS Pro) and 9 domain GIS skills including publication cartography.",
+  "version": "10.4.1",
+  "description": "DeepSeek Harness (dsh) plugin integrating OpenGIS-Agent MCP tools (fetch_gis_data, GeoPython, QGIS, ArcGIS Pro) and 10 domain GIS skills including publication cartography.",
   "type": "module",
   "license": "MIT",
   "main": "./index.js",
@@ -11,9 +11,15 @@
   "bin": {
     "dsh-plugin-opengis": "./bin/setup.js"
   },
+  "dsh": {
+    "bundle": {
+      "patch": "cordis.patch.yml"
+    }
+  },
   "files": [
     "index.js",
     "bin/",
+    "skills/",
     "cordis.patch.yml",
     "README.md"
   ],

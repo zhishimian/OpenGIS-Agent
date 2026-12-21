@@ -114,6 +114,7 @@ def test_skill_discovery_only_discloses_metadata() -> None:
         "gis-terrain-and-hydrology",
         "gis-spatial-statistics",
         "gis-environment-setup",
+        "gis-data-fetching",
     }
     assert all(item["description"] in prompt and Path(item["path"]).is_file() for item in skills)
     assert "scripts/vector_map.py" not in prompt
@@ -248,6 +249,7 @@ def test_skill_format_links_language_and_disclosure() -> None:
         "gis-terrain-and-hydrology",
         "gis-spatial-statistics",
         "gis-environment-setup",
+        "gis-data-fetching",
     }
     for item in skills:
         folder = SKILLS / item["name"]
@@ -1677,7 +1679,7 @@ def test_v92_plotting_modular_compat() -> None:
 def test_v92_gis_color_design_skill() -> None:
     """独立配色技能 gis-color-design 可被 skill_index 发现且规范文档齐全。"""
     skills = {item["name"]: item for item in skill_index()}
-    assert len(skills) == 9 and "gis-color-design" in skills
+    assert len(skills) == 10 and "gis-color-design" in skills
     color_dir = SKILLS / "gis-color-design"
     assert (color_dir / "SKILL.md").is_file()
     assert (color_dir / "references/palettes.md").is_file()
