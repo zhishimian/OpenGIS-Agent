@@ -102,6 +102,7 @@ interface StudioState {
   drawnGeometryGeojson: Record<string, any> | null;
   clickedPointWgs84: [number, number] | null;
   figureAnnotations: FigureAnnotation[];
+  inheritLayoutSpec: boolean;
   executionPolicy: ExecutionPolicy;
   usage: UsageStats;
   attrLayerPath: string | null;
@@ -218,6 +219,7 @@ interface StudioState {
   setClickedPoint: (pt: [number, number] | null) => void;
   addFigureAnnotation: (ann: FigureAnnotation) => void;
   removeFigureAnnotation: (id: string) => void;
+  setInheritLayoutSpec: (inherit: boolean) => void;
   setExecutionPolicy: (policy: ExecutionPolicy) => void;
   setAttrLayerPath: (path: string | null) => void;
   setSelectedExecId: (id: string | null) => void;
@@ -467,6 +469,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   drawnGeometryGeojson: null,
   clickedPointWgs84: null,
   figureAnnotations: [],
+  inheritLayoutSpec: false,
   executionPolicy: "auto",
   usage: { calls: 0, prompt_tokens: 0, cached_tokens: 0, completion_tokens: 0, cache_hit_ratio: 0, estimated_cny: 0 },
   attrLayerPath: null,
@@ -1335,6 +1338,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   setClickedPoint: (clickedPointWgs84) => set({ clickedPointWgs84 }),
   addFigureAnnotation: (ann) => set((s) => ({ figureAnnotations: [...s.figureAnnotations, ann] })),
   removeFigureAnnotation: (id) => set((s) => ({ figureAnnotations: s.figureAnnotations.filter((a) => a.id !== id) })),
+  setInheritLayoutSpec: (inheritLayoutSpec) => set({ inheritLayoutSpec }),
   setExecutionPolicy: (executionPolicy) => set({ executionPolicy }),
   setAttrLayerPath: (attrLayerPath) => set({ attrLayerPath }),
   setSelectedExecId: (selectedExecId) => set({ selectedExecId }),
@@ -1371,9 +1375,13 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           color: l.color,
         };
       });
+    const latestSpecFig = [...s.figures].reverse().find((f) => f.layout_spec_path);
     return {
       project_path: s.projectDir || undefined,
       active_crs: s.activeCrs || undefined,
+      ...(s.inheritLayoutSpec && latestSpecFig?.layout_spec_path
+        ? { inherit_layout_spec_path: latestSpecFig.layout_spec_path }
+        : {}),
       selected_layers: s.selectedLayerPaths.length ? s.selectedLayerPaths : s.layers.filter((l) => l.visible).map((l) => l.path),
       visible_layers: s.layers.filter((l) => l.visible).map((l) => l.path),
       selected_feature_ids: s.selectedFids,

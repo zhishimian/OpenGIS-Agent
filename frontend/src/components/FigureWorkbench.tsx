@@ -22,22 +22,28 @@ import { api, buildAuthedUrl } from "../api/client";
 import { useStudioStore } from "../store/useStudioStore";
 import type {
   LayoutBBox,
+  LayoutFontFamily,
   LayoutNorthStyle,
   LayoutScaleStyle,
   LayoutSpec,
   LayoutTextAlign,
+  LayoutTextBgMode,
   OpenedLayoutProject,
   SavedLayoutItem,
 } from "../types/studio";
 import {
+  FONT_FAMILY_OPTIONS,
+  addTextAnnotation,
   commitLayoutChange,
   createLayoutHistory,
   listEditableElements,
   redoLayout,
+  removeTextAnnotation,
   restoreInitialElements,
   setElementBbox,
   setElementVisible,
   undoLayout,
+  updateTextAnnotation,
   cloneSpec,
   type LayoutElementKey,
   type LayoutHistoryState,
@@ -73,6 +79,7 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
   const [layoutEditing, setLayoutEditing] = useState(false);
   const [layoutLoading, setLayoutLoading] = useState(false);
   const [layoutHistory, setLayoutHistory] = useState<LayoutHistoryState | null>(null);
+  const [renderedSpec, setRenderedSpec] = useState<LayoutSpec | null>(null);
   const [layoutMeta, setLayoutMeta] = useState<{
     figureDir: string | null;
     layoutSpecPath: string | null;
@@ -168,6 +175,7 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
     try {
       const info = await api.getFigureLayout({ figure_dir: current.directory });
       setLayoutHistory(createLayoutHistory(info.layout_spec));
+      setRenderedSpec(cloneSpec(info.layout_spec));
       setLayoutMeta({
         figureDir: info.figure_dir,
         layoutSpecPath: info.layout_spec_path,
@@ -216,6 +224,7 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
           ? { past: prev.past, present: cloneSpec(res.layout_spec), future: [] }
           : createLayoutHistory(res.layout_spec)
       );
+      setRenderedSpec(cloneSpec(res.layout_spec));
       const nextPreview = res.files?.png || res.preview_path || layoutMeta.previewPath;
       setLayoutMeta((prev) =>
         prev
@@ -311,6 +320,7 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
       const opened = await api.openLayoutProject({ layout_path: item.path });
       setOpenedProject(opened);
       setLayoutHistory(createLayoutHistory(opened.layout_spec));
+      setRenderedSpec(cloneSpec(opened.layout_spec));
       setLayoutMeta({
         figureDir: opened.figure_dir,
         layoutSpecPath: opened.layout_spec_path,
@@ -593,6 +603,9 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
     const curNorthInst = curKey.startsWith("north_arrow_inst:")
       ? elems.north_arrows?.find((p) => p.id === curKey.slice("north_arrow_inst:".length))
       : undefined;
+    const curTextAnn = curKey.startsWith("text_annotation:")
+      ? elems.text_annotations?.find((p) => p.id === curKey.slice("text_annotation:".length))
+      : undefined;
 
     const mirrorFirst = (next: LayoutSpec) => {
       if (next.elements.legends?.length) {
@@ -646,6 +659,18 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
             </button>
           </div>
         </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            const added = addTextAnnotation(activeSpec);
+            applySpecChange(added.spec);
+            setSelectedElementKey(added.key);
+          }}
+          className="w-full h-7 rounded border border-dashed border-[#0f766e] bg-[#eaf5f3]/60 hover:bg-[#eaf5f3] text-[#0f766e] text-[11px] font-medium cursor-pointer"
+        >
+          + 添加文本框
+        </button>
 
         {(layoutMeta?.scriptMissing || (layoutMeta?.missingInputs?.length ?? 0) > 0) && (
           <div className="p-2 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[11px] space-y-1">
@@ -760,6 +785,134 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
                   </div>
                 </div>
               </>
+            )}
+
+            {curTextAnn && (
+              <div className="space-y-2">
+                <div className="space-y-1">
+                  <label className="block text-[11px] text-[#86847c]">文字内容（支持多行）</label>
+                  <textarea
+                    rows={3}
+                    value={curTextAnn.text}
+                    onChange={(e) => {
+                      applySpecChange(updateTextAnnotation(activeSpec, curTextAnn.id, { text: e.target.value }));
+                    }}
+                    className="w-full px-2 py-1 border border-[#dfded8] rounded bg-white text-[#181817] text-xs resize-y"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-[#86847c]">字体</label>
+                    <select
+                      value={curTextAnn.font_family}
+                      onChange={(e) => {
+                        applySpecChange(
+                          updateTextAnnotation(activeSpec, curTextAnn.id, {
+                            font_family: e.target.value as LayoutFontFamily,
+                          })
+                        );
+                      }}
+                      className="w-full h-7 px-1 border border-[#dfded8] rounded bg-white text-[#181817]"
+                    >
+                      {FONT_FAMILY_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-[#86847c]">字号 (pt)</label>
+                    <input
+                      type="number"
+                      min={6}
+                      max={48}
+                      step={0.5}
+                      value={curTextAnn.fontsize}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (!Number.isFinite(v) || v <= 0) return;
+                        applySpecChange(updateTextAnnotation(activeSpec, curTextAnn.id, { fontsize: v }));
+                      }}
+                      className="w-full h-7 px-2 border border-[#dfded8] rounded bg-white text-[#181817] tabular"
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="space-y-1 flex-1">
+                    <label className="block text-[11px] text-[#86847c]">颜色</label>
+                    <input
+                      type="color"
+                      value={curTextAnn.color || "#1f2328"}
+                      onChange={(e) => {
+                        applySpecChange(updateTextAnnotation(activeSpec, curTextAnn.id, { color: e.target.value }));
+                      }}
+                      className="w-full h-7 p-0.5 border border-[#dfded8] rounded bg-white cursor-pointer"
+                    />
+                  </div>
+                  <div className="space-y-1 pt-4 flex gap-1">
+                    <button
+                      type="button"
+                      aria-pressed={curTextAnn.bold}
+                      onClick={() => applySpecChange(updateTextAnnotation(activeSpec, curTextAnn.id, { bold: !curTextAnn.bold }))}
+                      className={`w-7 h-7 rounded border text-xs font-bold cursor-pointer ${
+                        curTextAnn.bold ? "bg-[#0f766e] text-white border-[#0f766e]" : "bg-white border-[#dfded8] text-[#575650]"
+                      }`}
+                    >
+                      B
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={curTextAnn.italic}
+                      onClick={() => applySpecChange(updateTextAnnotation(activeSpec, curTextAnn.id, { italic: !curTextAnn.italic }))}
+                      className={`w-7 h-7 rounded border text-xs italic cursor-pointer ${
+                        curTextAnn.italic ? "bg-[#0f766e] text-white border-[#0f766e]" : "bg-white border-[#dfded8] text-[#575650]"
+                      }`}
+                    >
+                      I
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-[#86847c]">对齐</label>
+                    <select
+                      value={curTextAnn.align}
+                      onChange={(e) => {
+                        applySpecChange(updateTextAnnotation(activeSpec, curTextAnn.id, { align: e.target.value as LayoutTextAlign }));
+                      }}
+                      className="w-full h-7 px-1 border border-[#dfded8] rounded bg-white text-[#181817]"
+                    >
+                      <option value="left">左对齐</option>
+                      <option value="center">居中</option>
+                      <option value="right">右对齐</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-[#86847c]">背景</label>
+                    <select
+                      value={curTextAnn.bg_mode}
+                      onChange={(e) => {
+                        applySpecChange(updateTextAnnotation(activeSpec, curTextAnn.id, { bg_mode: e.target.value as LayoutTextBgMode }));
+                      }}
+                      className="w-full h-7 px-1 border border-[#dfded8] rounded bg-white text-[#181817]"
+                    >
+                      <option value="none">透明</option>
+                      <option value="white_soft">半透明白底</option>
+                    </select>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    applySpecChange(removeTextAnnotation(activeSpec, curTextAnn.id));
+                    setSelectedElementKey("title");
+                  }}
+                  className="w-full h-7 rounded border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] cursor-pointer"
+                >
+                  删除此文本框
+                </button>
+              </div>
             )}
 
             {curPanelTitle && (
@@ -1163,6 +1316,8 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
                 {layoutEditing && activeSpec && (
                   <LayoutEditorOverlay
                     spec={activeSpec}
+                    renderedSpec={renderedSpec}
+                    previewUrl={figureImgUrl(activePreviewPath)}
                     selectedKey={selectedElementKey}
                     onSelect={setSelectedElementKey}
                     onCommitBbox={handleCommitBbox}

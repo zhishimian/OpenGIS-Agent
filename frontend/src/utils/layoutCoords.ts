@@ -1,4 +1,10 @@
-import type { LayoutBBox, LayoutElements, LayoutSpec } from "../types/studio";
+import type {
+  LayoutBBox,
+  LayoutElements,
+  LayoutFontFamily,
+  LayoutSpec,
+  LayoutTextAnnotation,
+} from "../types/studio";
 
 export type ResizeHandle = "nw" | "ne" | "sw" | "se";
 
@@ -9,6 +15,7 @@ export type LayoutElementKind =
   | "colorbar"
   | "scale_bar"
   | "north_arrow"
+  | "text_annotation"
   | "panel";
 
 export type LayoutElementKey =
@@ -21,7 +28,28 @@ export type LayoutElementKey =
   | `colorbar_inst:${string}`
   | `scale_bar_inst:${string}`
   | `north_arrow_inst:${string}`
+  | `text_annotation:${string}`
   | `panel:${string}`;
+
+export const FONT_FAMILY_CSS: Record<LayoutFontFamily, string> = {
+  auto: 'system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif',
+  times: '"Times New Roman", "Songti SC", "SimSun", serif',
+  arial: 'Arial, Helvetica, "PingFang SC", "Microsoft YaHei", sans-serif',
+  song: '"Songti SC", "STSong", "SimSun", serif',
+  hei: '"PingFang SC", "Heiti SC", "Microsoft YaHei", "SimHei", sans-serif',
+  kai: '"Kaiti SC", "STKaiti", "KaiTi", "LXGW WenKai", serif',
+  mono: 'Menlo, Consolas, Monaco, "Liberation Mono", monospace',
+};
+
+export const FONT_FAMILY_OPTIONS: Array<{ value: LayoutFontFamily; label: string }> = [
+  { value: "auto", label: "默认" },
+  { value: "times", label: "Times New Roman" },
+  { value: "arial", label: "Arial" },
+  { value: "song", label: "宋体" },
+  { value: "hei", label: "黑体" },
+  { value: "kai", label: "楷体" },
+  { value: "mono", label: "等宽" },
+];
 
 export interface CssPercentRect {
   left: number;
@@ -56,6 +84,7 @@ const DEFAULT_FALLBACK_BBOX: Record<Exclude<LayoutElementKind, "panel">, LayoutB
   colorbar: [0.15, 0.04, 0.65, 0.10],
   scale_bar: [0.08, 0.08, 0.28, 0.14],
   north_arrow: [0.85, 0.76, 0.93, 0.89],
+  text_annotation: [0.35, 0.45, 0.65, 0.55],
 };
 
 function clamp01(value: number): number {
@@ -274,6 +303,17 @@ export function listEditableElements(spec: LayoutSpec): EditableElementSummary[]
     });
   }
 
+  for (const ann of el.text_annotations || []) {
+    items.push({
+      key: `text_annotation:${ann.id}`,
+      label: `文本框 · ${(ann.text || "空").slice(0, 8)}`,
+      kind: "text_annotation",
+      bbox: ann.bbox,
+      visible: ann.visible,
+      instanceId: ann.id,
+    });
+  }
+
   for (const panel of el.map_panels || []) {
     items.push({
       key: `panel:${panel.id}`,
@@ -298,6 +338,7 @@ export function sortOverlayElementsByArea(items: EditableElementSummary[]): Edit
 }
 
 export function getDefaultBboxForKey(key: LayoutElementKey): LayoutBBox {
+  if (key.startsWith("text_annotation:")) return [...DEFAULT_FALLBACK_BBOX.text_annotation] as LayoutBBox;
   if (key.startsWith("panel:")) return [0.08, 0.12, 0.92, 0.86];
   if (key.startsWith("panel_title_inst:")) return [...DEFAULT_FALLBACK_BBOX.panel_title] as LayoutBBox;
   if (key.startsWith("colorbar_inst:")) return [...DEFAULT_FALLBACK_BBOX.colorbar] as LayoutBBox;
@@ -351,6 +392,10 @@ export function setElementBbox(spec: LayoutSpec, key: LayoutElementKey, bbox: La
     const id = key.slice("north_arrow_inst:".length);
     const target = el.north_arrows?.find((x) => x.id === id);
     if (target) target.bbox = clamped;
+  } else if (key.startsWith("text_annotation:")) {
+    const id = key.slice("text_annotation:".length);
+    const target = el.text_annotations?.find((x) => x.id === id);
+    if (target) target.bbox = clamped;
   } else if (key.startsWith("panel:")) {
     const pid = key.slice("panel:".length);
     const target = el.map_panels.find((p) => p.id === pid);
@@ -386,6 +431,9 @@ export function setElementVisible(spec: LayoutSpec, key: LayoutElementKey, visib
     if (target) ensureBox(target);
   } else if (key.startsWith("north_arrow_inst:")) {
     const target = el.north_arrows?.find((x) => x.id === key.slice("north_arrow_inst:".length));
+    if (target) ensureBox(target);
+  } else if (key.startsWith("text_annotation:")) {
+    const target = el.text_annotations?.find((x) => x.id === key.slice("text_annotation:".length));
     if (target) ensureBox(target);
   } else if (key.startsWith("panel:")) {
     const target = el.map_panels.find((p) => p.id === key.slice("panel:".length));
@@ -432,6 +480,51 @@ export function redoLayout(history: LayoutHistoryState): LayoutHistoryState {
     present: cloneSpec(next),
     future: history.future.slice(1),
   };
+}
+
+export function addTextAnnotation(
+  spec: LayoutSpec,
+  partial: Partial<LayoutTextAnnotation> = {}
+): { spec: LayoutSpec; id: string; key: LayoutElementKey } {
+  const next = cloneSpec(spec);
+  const list = next.elements.text_annotations ? [...next.elements.text_annotations] : [];
+  const id = partial.id || `text_${Date.now().toString(36)}_${list.length + 1}`;
+  const entry: LayoutTextAnnotation = {
+    id,
+    text: partial.text ?? "双击右侧编辑文字",
+    bbox: partial.bbox ? clampBbox(partial.bbox) : ([0.35, 0.45, 0.65, 0.55] as LayoutBBox),
+    visible: partial.visible ?? true,
+    fontsize: partial.fontsize ?? 12,
+    font_family: partial.font_family ?? "auto",
+    color: partial.color ?? "#1f2328",
+    bold: partial.bold ?? false,
+    italic: partial.italic ?? false,
+    align: partial.align ?? "center",
+    bg_mode: partial.bg_mode ?? "none",
+  };
+  list.push(entry);
+  next.elements.text_annotations = list;
+  return { spec: next, id, key: `text_annotation:${id}` };
+}
+
+export function updateTextAnnotation(
+  spec: LayoutSpec,
+  id: string,
+  patch: Partial<LayoutTextAnnotation>
+): LayoutSpec {
+  const next = cloneSpec(spec);
+  const list = next.elements.text_annotations;
+  if (!list) return next;
+  const target = list.find((x) => x.id === id);
+  if (!target) return next;
+  Object.assign(target, patch);
+  return next;
+}
+
+export function removeTextAnnotation(spec: LayoutSpec, id: string): LayoutSpec {
+  const next = cloneSpec(spec);
+  next.elements.text_annotations = (next.elements.text_annotations || []).filter((x) => x.id !== id);
+  return next;
 }
 
 export function restoreInitialElements(spec: LayoutSpec): LayoutSpec {

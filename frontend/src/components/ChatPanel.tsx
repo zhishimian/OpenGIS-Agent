@@ -33,6 +33,9 @@ export function ChatPanel({ onOpenResult }: { onOpenResult: (figurePath?: string
     drawnBboxWgs84,
     clickedPointWgs84,
     figureAnnotations,
+    figures,
+    inheritLayoutSpec,
+    setInheritLayoutSpec,
     sendMessage,
     replyCheckpoint,
     stopRun,
@@ -365,8 +368,23 @@ export function ChatPanel({ onOpenResult }: { onOpenResult: (figurePath?: string
         drawnBboxWgs84 ||
         selectedFids.length > 0 ||
         clickedPointWgs84 ||
-        figureAnnotations.length > 0) && (
+        figureAnnotations.length > 0 ||
+        figures.some((f) => f.layout_spec_path)) && (
           <div className="px-3 py-1.5 bg-slate-50 border-t border-slate-200 flex flex-wrap gap-1.5 shrink-0">
+            {figures.some((f) => f.layout_spec_path) && (
+              <button
+                type="button"
+                aria-pressed={inheritLayoutSpec}
+                onClick={() => setInheritLayoutSpec(!inheritLayoutSpec)}
+                className={`inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full border cursor-pointer ${
+                  inheritLayoutSpec
+                    ? "bg-[#eaf5f3] border-[#0f766e] text-[#0f766e] font-medium"
+                    : "bg-white border-slate-200 text-slate-600 hover:bg-slate-100"
+                }`}
+              >
+                沿用上一版版面设计
+              </button>
+            )}
             {selectedLayerPaths.map((p) => (
               <span key={p} className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-sky-100 text-sky-800">
                 <Layers className="w-3 h-3" />

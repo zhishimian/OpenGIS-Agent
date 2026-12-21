@@ -36,6 +36,7 @@ class WorkspaceContext:
     cartography_preferences: dict[str, Any] | None = None
     layer_colormaps: tuple[dict[str, Any], ...] = ()
     layer_styles: tuple[dict[str, Any], ...] = ()
+    inherit_layout_spec_path: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {}
@@ -65,4 +66,6 @@ class WorkspaceContext:
             payload["layer_colormaps"] = list(self.layer_colormaps)
         if self.layer_styles:
             payload["layer_styles"] = list(self.layer_styles)
+        if self.inherit_layout_spec_path:
+            payload["inherit_layout_spec_path"] = self.inherit_layout_spec_path
         return payload

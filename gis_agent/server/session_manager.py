@@ -602,6 +602,16 @@ class SessionManager:
                     st_entry["num_classes"] = max(3, min(10, item["num_classes"]))
                 layer_styles.append(st_entry)
 
+        inherit_layout_spec_path: str | None = None
+        raw_inherit = raw.get("inherit_layout_spec_path")
+        if isinstance(raw_inherit, str) and raw_inherit.strip():
+            try:
+                auth_spec = self.workspace.authorize_path(raw_inherit.strip())
+                if auth_spec.is_file():
+                    inherit_layout_spec_path = str(auth_spec)
+            except Exception:
+                inherit_layout_spec_path = None
+
         return WorkspaceContext(
             selected_layers=tuple(str(x) for x in (raw.get("selected_layers") or ())),
             drawn_bbox_wgs84=tuple(float(x) for x in drawn_bbox) if isinstance(drawn_bbox, (list, tuple)) and len(drawn_bbox) == 4 else None,
@@ -620,6 +630,7 @@ class SessionManager:
             },
             layer_colormaps=tuple(layer_colormaps),
             layer_styles=tuple(layer_styles),
+            inherit_layout_spec_path=inherit_layout_spec_path,
         )
 
     def _run_turn_async(

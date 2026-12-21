@@ -168,6 +168,7 @@ def default_elements() -> dict[str, Any]:
         "legends": [],
         "colorbars": [],
         "panel_titles": [],
+        "text_annotations": [],
         "map_panels": [],
     }
 
@@ -270,6 +271,60 @@ def _validate_instance_array(
     return out
 
 
+_TEXT_ANNOTATION_GID_PREFIX = "text_annotation:"
+_VALID_FONT_FAMILIES = {"auto", "times", "arial", "song", "hei", "kai", "mono"}
+_VALID_BG_MODES = {"none", "white_soft"}
+_FONT_FAMILY_FALLBACKS: dict[str, list[str]] = {
+    "auto": ["DejaVu Sans", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Arial"],
+    "times": ["Times New Roman", "Liberation Serif", "Songti SC", "SimSun", "DejaVu Serif"],
+    "arial": ["Arial", "Helvetica", "Liberation Sans", "PingFang SC", "Microsoft YaHei", "DejaVu Sans"],
+    "song": ["Songti SC", "STSong", "SimSun", "Noto Serif CJK SC", "Times New Roman"],
+    "hei": ["PingFang SC", "Heiti SC", "Microsoft YaHei", "SimHei", "Noto Sans CJK SC"],
+    "kai": ["Kaiti SC", "STKaiti", "KaiTi", "LXGW WenKai", "Noto Serif CJK SC"],
+    "mono": ["Menlo", "Consolas", "Monaco", "Liberation Mono", "DejaVu Sans Mono"],
+}
+
+
+def _validate_text_annotations(raw_list: Any, *, field_name: str = "elements.text_annotations") -> list[dict[str, Any]]:
+    if raw_list is None:
+        return []
+    if not isinstance(raw_list, list):
+        raise ValueError(f"{field_name} 必须是数组。")
+    out: list[dict[str, Any]] = []
+    seen: dict[str, int] = {}
+    for idx, item in enumerate(raw_list):
+        if not isinstance(item, dict):
+            raise ValueError(f"{field_name}[{idx}] 必须是对象。")
+        raw_id = str(item.get("id") or f"text_{idx + 1}")
+        tid = _unique_id(seen, _slug(raw_id, f"text_{idx + 1}"))
+        font_family = str(item.get("font_family") or "auto").strip().lower()
+        if font_family not in _VALID_FONT_FAMILIES:
+            font_family = "auto"
+        align = str(item.get("align") or "center").strip().lower()
+        if align not in _VALID_HA:
+            align = "center"
+        bg_mode = str(item.get("bg_mode") or "none").strip().lower()
+        if bg_mode not in _VALID_BG_MODES:
+            bg_mode = "none"
+        fs_raw = item.get("fontsize", 12.0)
+        fontsize = float(fs_raw) if isinstance(fs_raw, (int, float)) and not isinstance(fs_raw, bool) and math.isfinite(float(fs_raw)) and float(fs_raw) > 0 else 12.0
+        bbox = validate_bbox(item.get("bbox"), field_name=f"{field_name}[{idx}].bbox", allow_none=False)
+        out.append({
+            "id": tid,
+            "text": str(item.get("text") or ""),
+            "bbox": bbox,
+            "visible": bool(item.get("visible", True)),
+            "fontsize": round(fontsize, 2),
+            "font_family": font_family,
+            "color": str(item.get("color") or "#1f2328").strip() or "#1f2328",
+            "bold": bool(item.get("bold", False)),
+            "italic": bool(item.get("italic", False)),
+            "align": align,
+            "bg_mode": bg_mode,
+        })
+    return out
+
+
 def _validate_elements(raw: Any, *, field_name: str = "elements") -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise ValueError(f"{field_name} 必须是对象。")
@@ -359,6 +414,9 @@ def _validate_elements(raw: Any, *, field_name: str = "elements") -> dict[str, A
     )
     result["panel_titles"] = _validate_instance_array(
         raw.get("panel_titles"), field_name=f"{field_name}.panel_titles", prefix="panel_title", kind="panel_title"
+    )
+    result["text_annotations"] = _validate_text_annotations(
+        raw.get("text_annotations"), field_name=f"{field_name}.text_annotations"
     )
 
     # map_panels
@@ -1205,6 +1263,50 @@ def apply_layout_overrides_to_figure(
                 na_spec.get("bbox"),
                 visible=bool(na_spec.get("visible", True)) and str(na_spec.get("style", "")).lower() != "none",
             )
+
+    # Render manual text_annotations idempotently (clear prior gid prefix first)
+    for t in list(figure.texts):
+        gid = t.get_gid()
+        if isinstance(gid, str) and gid.startswith(_TEXT_ANNOTATION_GID_PREFIX):
+            t.remove()
+
+    for ann in (elems.get("text_annotations") or []):
+        if not isinstance(ann, dict):
+            continue
+        if ann.get("visible") is False:
+            continue
+        txt = str(ann.get("text") or "")
+        bbox = ann.get("bbox")
+        if not txt.strip() or not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+            continue
+        x0, y0, x1, y1 = (float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3]))
+        align = str(ann.get("align") or "center").strip().lower()
+        if align not in _VALID_HA:
+            align = "center"
+        tx = x0 if align == "left" else (x1 if align == "right" else 0.5 * (x0 + x1))
+        ty = 0.5 * (y0 + y1)
+        fam_key = str(ann.get("font_family") or "auto").strip().lower()
+        fam_list = _FONT_FAMILY_FALLBACKS.get(fam_key, _FONT_FAMILY_FALLBACKS["auto"])
+        bbox_kw = (
+            {"facecolor": "white", "alpha": 0.85, "edgecolor": "none", "pad": 2.5}
+            if ann.get("bg_mode") == "white_soft"
+            else None
+        )
+        figure.text(
+            tx,
+            ty,
+            txt,
+            ha=align,
+            va="center",
+            fontsize=float(ann.get("fontsize") or 12.0),
+            color=str(ann.get("color") or "#1f2328"),
+            fontweight="bold" if ann.get("bold") else "normal",
+            fontstyle="italic" if ann.get("italic") else "normal",
+            fontfamily=fam_list,
+            zorder=25,
+            gid=f"{_TEXT_ANNOTATION_GID_PREFIX}{ann.get('id', 'text')}",
+            bbox=bbox_kw,
+        )
 
     meta["overrides_applied"] = True
     return active

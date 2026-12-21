@@ -267,3 +267,45 @@ test("multi-panel instance elements sort smallest-on-top and toggle independentl
   assert.match(htmlUnselected, /aria-label="编辑元素 比例尺 · panel0"/);
   assert.doesNotMatch(htmlUnselected, />比例尺 · panel0<\/span>/);
 });
+
+test("text annotations support add, update, remove, undo/redo, and inherit_layout_spec_path", async () => {
+  const base = makeSampleSpec();
+  const h0 = coords.createLayoutHistory(base);
+
+  const added = coords.addTextAnnotation(h0.present, {
+    id: "txt1",
+    text: "研究区说明",
+    font_family: "times",
+    bg_mode: "white_soft",
+    bold: true,
+  });
+  const h1 = coords.commitLayoutChange(h0, added.spec);
+  assert.equal(h1.present.elements.text_annotations.length, 1);
+
+  const updated = coords.updateTextAnnotation(h1.present, "txt1", { text: "新说明文字", fontsize: 16 });
+  const h2 = coords.commitLayoutChange(h1, updated);
+  assert.equal(h2.present.elements.text_annotations[0].text, "新说明文字");
+  assert.equal(h2.present.elements.text_annotations[0].fontsize, 16);
+
+  const undone = coords.undoLayout(h2);
+  assert.equal(undone.present.elements.text_annotations[0].text, "研究区说明");
+  const redone = coords.redoLayout(undone);
+  assert.equal(redone.present.elements.text_annotations[0].text, "新说明文字");
+
+  const removed = coords.removeTextAnnotation(h2.present, "txt1");
+  assert.equal(removed.elements.text_annotations.length, 0);
+
+  // inheritLayoutSpec outputs inherit_layout_spec_path in buildWorkspaceContext()
+  const { useStudioStore } = await server.ssrLoadModule("/src/store/useStudioStore.ts");
+  useStudioStore.setState({
+    figures: [{ name: "fig1", directory: "/tmp/f1", layout_spec_path: "/tmp/f1/layout_spec.json" }],
+    inheritLayoutSpec: false,
+  });
+  assert.equal(useStudioStore.getState().buildWorkspaceContext().inherit_layout_spec_path, undefined);
+
+  useStudioStore.getState().setInheritLayoutSpec(true);
+  assert.equal(
+    useStudioStore.getState().buildWorkspaceContext().inherit_layout_spec_path,
+    "/tmp/f1/layout_spec.json"
+  );
+});

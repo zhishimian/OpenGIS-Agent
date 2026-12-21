@@ -426,17 +426,22 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
     if (map && styleReadyRef.current) syncProjection(map, globeEnabled);
   }, [globeEnabled]);
 
+  const computeCrsPanelPos = () => {
+    const rect = crsTriggerRef.current?.getBoundingClientRect();
+    if (!rect) return null;
+    const bottom = Math.max(8, window.innerHeight - rect.top + 6);
+    return {
+      bottom,
+      left: Math.max(8, Math.min(rect.left, window.innerWidth - 576)),
+      maxHeight: Math.max(220, rect.top - 16),
+    };
+  };
+
   useLayoutEffect(() => {
     if (!crsMenuOpen) return;
     const updatePosition = () => {
-      const rect = crsTriggerRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      const bottom = Math.max(8, window.innerHeight - rect.top + 6);
-      setCrsPanelPos({
-        bottom,
-        left: Math.max(8, Math.min(rect.left, window.innerWidth - 576)),
-        maxHeight: Math.max(220, rect.top - 16),
-      });
+      const next = computeCrsPanelPos();
+      if (next) setCrsPanelPos(next);
     };
     updatePosition();
     window.addEventListener("resize", updatePosition);
@@ -1239,12 +1244,20 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
               type="button"
               aria-label={`当前坐标系 ${activeCrs}`}
               aria-expanded={crsMenuOpen}
-              onClick={() => {
-                setCustomCrsInput(activeCrs);
-                setPreviewTargetCrs(activeCrs);
-                setCrsQuery("");
-                setCrsError(null);
-                setCrsMenuOpen((v) => !v);
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (!crsMenuOpen) {
+                  const pos = computeCrsPanelPos();
+                  if (pos) setCrsPanelPos(pos);
+                  setCustomCrsInput(activeCrs);
+                  setPreviewTargetCrs(activeCrs);
+                  setCrsQuery("");
+                  setCrsError(null);
+                  setCrsMenuOpen(true);
+                } else {
+                  setCrsMenuOpen(false);
+                }
               }}
               className="px-1.5 py-0.5 rounded border border-transparent hover:border-[#cbd5d0] hover:bg-white text-[#172126] cursor-pointer"
               title={activeCrs}
@@ -1253,19 +1266,21 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
             </button>
             {crsMenuOpen &&
               crsPanelPos &&
+              typeof document !== "undefined" &&
               createPortal(
                 <div
                   ref={crsPanelRef}
                   role="dialog"
                   aria-label="坐标系 / 目标投影"
                   onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => e.stopPropagation()}
                   style={{
                     position: "fixed",
                     bottom: crsPanelPos.bottom,
                     left: crsPanelPos.left,
                     maxHeight: crsPanelPos.maxHeight,
                   }}
-                  className="z-50 w-[560px] max-w-[calc(100vw-16px)] overflow-y-auto rounded-lg border border-[#d8e0dc] bg-white p-3 shadow-xl text-xs font-sans text-[#172126] space-y-2.5"
+                  className="z-[9999] w-[560px] max-w-[calc(100vw-16px)] overflow-y-auto rounded-lg border border-[#d8e0dc] bg-white p-3 shadow-xl text-xs font-sans text-[#172126] space-y-2.5"
                 >
                   <div className="flex items-center justify-between">
                     <span className="font-semibold">坐标系 / 目标投影</span>
@@ -1277,6 +1292,9 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
                       <X size={13} />
                     </button>
                   </div>
+                  <p className="text-[10px] text-amber-700 bg-amber-50/80 border border-amber-200/70 rounded px-2 py-1 leading-relaxed">
+                    注：所选坐标系仅用于正式出图与图层重投影，交互底图暂不支持投影效果预览，可通过下图了解实时投影预览。
+                  </p>
                   <div className="grid grid-cols-[1fr_248px] gap-3 items-start">
                     <div className="space-y-2 min-w-0">
                       <input
@@ -1287,7 +1305,13 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
                       />
                       <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
                         {(() => {
-                          const all = filterCrsPresets([...customCrsPresets, ...CRS_PRESETS], crsQuery);
+                          let all = CRS_PRESETS;
+                          try {
+                            const safeCustom = Array.isArray(customCrsPresets) ? customCrsPresets : [];
+                            all = filterCrsPresets([...safeCustom, ...CRS_PRESETS], crsQuery);
+                          } catch {
+                            all = CRS_PRESETS;
+                          }
                           if (all.length === 0) {
                             return <div className="px-2 py-3 text-center text-[11px] text-[#6c7b82]">无匹配预设，可在下方输入自定义 CRS</div>;
                           }

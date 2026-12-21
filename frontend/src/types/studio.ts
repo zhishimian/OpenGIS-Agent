@@ -240,6 +240,24 @@ export interface LayoutPanelTitleInstance {
   visible: boolean;
 }
 
+export type LayoutFontFamily = "auto" | "times" | "arial" | "song" | "hei" | "kai" | "mono";
+
+export type LayoutTextBgMode = "none" | "white_soft";
+
+export interface LayoutTextAnnotation {
+  id: string;
+  text: string;
+  bbox: LayoutBBox;
+  visible: boolean;
+  fontsize: number;
+  font_family: LayoutFontFamily;
+  color: string;
+  bold: boolean;
+  italic: boolean;
+  align: LayoutTextAlign;
+  bg_mode: LayoutTextBgMode;
+}
+
 export interface LayoutElements {
   title: LayoutTitleElement;
   legend: LayoutLegendElement;
@@ -250,6 +268,7 @@ export interface LayoutElements {
   legends?: LayoutLegendInstance[];
   colorbars?: LayoutColorbarInstance[];
   panel_titles?: LayoutPanelTitleInstance[];
+  text_annotations?: LayoutTextAnnotation[];
   map_panels: LayoutMapPanelElement[];
   [key: string]: any;
 }

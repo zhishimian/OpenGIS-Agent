@@ -7,6 +7,7 @@ import {
   Hexagon,
   Layers,
   MousePointerClick,
+  PanelRight,
   Table2,
 } from "lucide-react";
 import { api } from "../api/client";
@@ -31,11 +32,13 @@ export function RibbonBar() {
     activeTab,
     mapTool,
     leftPaneOpen,
+    rightPaneOpen,
     pickerOpen,
     attachAndAddLayer,
     setActiveTab,
     setMapTool,
     setLeftPaneOpen,
+    setRightPaneOpen,
     setPickerOpen,
     setAttrLayerPath,
     focusResultLayers,
@@ -136,6 +139,16 @@ export function RibbonBar() {
         </button>
         <button className="stage-tab" aria-pressed={activeTab === "code"} onClick={() => setActiveTab("code")}>
           代码证据
+        </button>
+        <span className="swiss-sep-v mx-1.5 self-center" aria-hidden="true" />
+        <button
+          className="strip-btn self-center"
+          aria-pressed={rightPaneOpen}
+          onClick={() => setRightPaneOpen(!rightPaneOpen)}
+          title="显示或隐藏右侧对话栏"
+        >
+          <PanelRight size={14} />
+          <span>对话栏</span>
         </button>
       </nav>
     </div>

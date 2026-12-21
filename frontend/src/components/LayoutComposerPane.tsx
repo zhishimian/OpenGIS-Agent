@@ -326,6 +326,9 @@ export function LayoutComposerPane() {
   const {
     env,
     layers,
+    figures,
+    inheritLayoutSpec,
+    setInheritLayoutSpec,
     selectedLayerPaths,
     sendMessage,
     setRightPaneTab,
@@ -342,8 +345,23 @@ export function LayoutComposerPane() {
   const missingProvider = missingBasemapProvider(basemap, basemapConfig);
   const availableBasemap = !missingProvider && (basemap !== "offline" || hillshadeOverlay);
   const hasOptedInRasterColormap = layers.some((l) => l.kind === "raster" && l.useColormapForExport === true);
+  const hasPreviousLayout = figures.some((f) => f.layout_spec_path);
 
   return (
+    <div className="flex flex-col h-full">
+      {hasPreviousLayout && (
+        <label className="mx-3 mt-2 px-2.5 py-1.5 rounded border border-[#d8e0dc] bg-[#f8faf9] flex items-center gap-2 text-[11px] cursor-pointer">
+          <input
+            type="checkbox"
+            checked={inheritLayoutSpec}
+            onChange={(e) => setInheritLayoutSpec(e.target.checked)}
+            className="accent-[#0f766e]"
+          />
+          <span className={inheritLayoutSpec ? "text-[#0f766e] font-medium" : "text-[#4b5b63]"}>
+            沿用上一版版面设计
+          </span>
+        </label>
+      )}
     <LayoutComposerForm
       preferences={env?.preferences}
       hasOptedInRasterColormap={hasOptedInRasterColormap}
@@ -372,5 +390,6 @@ export function LayoutComposerPane() {
         await sendMessage(prompt);
       }}
     />
+    </div>
   );
 }
