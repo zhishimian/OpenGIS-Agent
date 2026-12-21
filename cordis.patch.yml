@@ -1,0 +1,18 @@
+# Default template for DeepSeek Harness (`dsh`) Cordis patch
+- id: skill-filesystem
+  name: '@deepseek-ai/dsh-skill-filesystem'
+  config:
+    customSkillDirs:
+      - '~/.dsh/skills'
+- insert:
+  - id: opengis-mcp
+    name: '@deepseek-ai/dsh-mcp-client'
+    config:
+      serverName: opengis
+      transport: stdio
+      command: python
+      args:
+        - '-m'
+        - 'gis_agent.adapters.harness_mcp'
+        - '--project'
+        - '.'
