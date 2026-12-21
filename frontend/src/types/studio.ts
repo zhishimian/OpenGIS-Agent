@@ -58,12 +58,14 @@ export interface BasemapConfig {
 }
 
 export interface StudioPreferences extends BasemapConfig {
-  north_style: "compass_star" | "sleek_needle" | "chevron" | "line_arrow";
-  scale_style: "cartographic" | "ticked" | "double_box";
+  north_style: "compass_star" | "sleek_needle" | "chevron" | "line_arrow" | "none";
+  scale_style: "cartographic" | "ticked" | "double_box" | "none";
   label_language: "随任务" | "中文" | "英文" | "中英双语";
   basemap: BasemapKind;
   basemap_labels: boolean;
   hillshade_overlay: boolean;
+  show_title?: boolean;
+  show_graticule?: boolean;
   execution_policy: ExecutionPolicy;
 }
 
@@ -131,6 +133,269 @@ export interface FigureItem {
   warnings?: string[];
   figure_meta?: { width_mm?: number; height_mm?: number; dpi?: number };
   svg_layers: FigureSvgLayer[];
+  layout_spec_path?: string | null;
+  has_layout_spec?: boolean;
+}
+
+export type LayoutBBox = [number, number, number, number];
+export type LayoutScaleStyle = "cartographic" | "ticked" | "double_box" | "none";
+export type LayoutNorthStyle = "compass_star" | "sleek_needle" | "chevron" | "line_arrow" | "none";
+export type LayoutTextAlign = "left" | "center" | "right";
+
+export type LayoutCanvasPreset =
+  | "auto"
+  | "custom"
+  | "nature_single"
+  | "nature_double"
+  | "elsevier_single"
+  | "elsevier_1_5"
+  | "elsevier_double"
+  | "science_single"
+  | "science_double"
+  | "cn_journal"
+  | "a4_landscape"
+  | "a4_portrait"
+  | "ppt_16_9";
+
+export type LayoutTickSides = "bl" | "all" | "none";
+
+export type LayoutShapeKind = "rect" | "arrow";
+export type LayoutLineStyle = "solid" | "dashed";
+export type LayoutArrowDirection = "tr" | "tl" | "br" | "bl";
+export type LayoutArrowHeadStyle = "triangle" | "open" | "double";
+
+export interface LayoutCanvas {
+  width_mm: number;
+  height_mm: number;
+  dpi: number;
+  facecolor: string;
+  preset?: LayoutCanvasPreset | string;
+}
+
+export interface LayoutSource {
+  script_path: string | null;
+  inputs: string[];
+  output_dir: string | null;
+  saved_at: string | null;
+}
+
+export interface LayoutTitleElement {
+  bbox: LayoutBBox | null;
+  text: string;
+  fontsize: number;
+  ha: LayoutTextAlign;
+  visible: boolean;
+}
+
+export interface LayoutLegendElement {
+  bbox: LayoutBBox | null;
+  title: string;
+  fontsize: number;
+  visible: boolean;
+  ncol?: number;
+  frameon?: boolean;
+  title_text?: string;
+  label_overrides?: Record<string, string>;
+}
+
+export interface LayoutScaleBarElement {
+  bbox: LayoutBBox | null;
+  style: LayoutScaleStyle;
+  visible: boolean;
+}
+
+export interface LayoutNorthArrowElement {
+  bbox: LayoutBBox | null;
+  style: LayoutNorthStyle;
+  visible: boolean;
+}
+
+export interface LayoutMapPanelElement {
+  id: string;
+  name: string;
+  bbox: LayoutBBox;
+  crs: string;
+  extent: [number, number, number, number] | null;
+  visible: boolean;
+  show_graticule?: boolean;
+  tick_sides?: LayoutTickSides;
+  frame_linewidth?: number;
+  tick_fontsize?: number;
+  colormap?: string | null;
+}
+
+export interface LayoutScaleBarInstance {
+  id: string;
+  panel_id: string;
+  label: string;
+  bbox: LayoutBBox | null;
+  style: LayoutScaleStyle;
+  visible: boolean;
+}
+
+export interface LayoutNorthArrowInstance {
+  id: string;
+  panel_id: string;
+  label: string;
+  bbox: LayoutBBox | null;
+  style: LayoutNorthStyle;
+  visible: boolean;
+}
+
+export interface LayoutLegendInstance {
+  id: string;
+  panel_id: string;
+  label: string;
+  bbox: LayoutBBox | null;
+  title: string;
+  fontsize: number;
+  visible: boolean;
+  ncol?: number;
+  frameon?: boolean;
+  title_text?: string;
+  label_overrides?: Record<string, string>;
+}
+
+export interface LayoutColorbarInstance {
+  id: string;
+  panel_id: string;
+  label: string;
+  bbox: LayoutBBox | null;
+  label_text: string;
+  fontsize: number;
+  tick_fontsize?: number;
+  colormap?: string | null;
+  visible: boolean;
+}
+
+export interface LayoutPanelTitleInstance {
+  id: string;
+  panel_id: string;
+  label: string;
+  bbox: LayoutBBox | null;
+  text: string;
+  fontsize: number;
+  visible: boolean;
+}
+
+export type LayoutFontFamily = "auto" | "times" | "arial" | "song" | "hei" | "kai" | "mono";
+
+export type LayoutTextBgMode = "none" | "white_soft";
+
+export interface LayoutTextAnnotation {
+  id: string;
+  text: string;
+  bbox: LayoutBBox;
+  visible: boolean;
+  fontsize: number;
+  font_family: LayoutFontFamily;
+  color: string;
+  bold: boolean;
+  italic: boolean;
+  align: LayoutTextAlign;
+  bg_mode: LayoutTextBgMode;
+}
+
+export interface LayoutShapeAnnotation {
+  id: string;
+  shape: LayoutShapeKind;
+  bbox: LayoutBBox;
+  visible: boolean;
+  stroke_color: string;
+  line_width: number;
+  line_style: LayoutLineStyle;
+  fill_color: string;
+  arrow_direction?: LayoutArrowDirection;
+  arrow_head_style?: LayoutArrowHeadStyle;
+  arrow_head_size?: number;
+}
+
+export interface LayoutElements {
+  title: LayoutTitleElement;
+  legend: LayoutLegendElement;
+  scale_bar: LayoutScaleBarElement;
+  north_arrow: LayoutNorthArrowElement;
+  scale_bars?: LayoutScaleBarInstance[];
+  north_arrows?: LayoutNorthArrowInstance[];
+  legends?: LayoutLegendInstance[];
+  colorbars?: LayoutColorbarInstance[];
+  panel_titles?: LayoutPanelTitleInstance[];
+  text_annotations?: LayoutTextAnnotation[];
+  shape_annotations?: LayoutShapeAnnotation[];
+  map_panels: LayoutMapPanelElement[];
+  [key: string]: any;
+}
+
+export interface LayoutSpec {
+  version: 1;
+  origin: "bottom-left";
+  canvas: LayoutCanvas;
+  source: LayoutSource;
+  elements: LayoutElements;
+  initial_elements: LayoutElements;
+}
+
+export interface LayoutInfoResponse {
+  ok: boolean;
+  figure_dir: string;
+  layout_spec_path: string;
+  layout_spec: LayoutSpec;
+  preview_path: string | null;
+  script_path: string | null;
+  script_missing: boolean;
+  missing_inputs: string[];
+}
+
+export interface LayoutRenderResponse {
+  ok: boolean;
+  figure_dir: string;
+  layout_spec_path: string;
+  layout_spec: LayoutSpec;
+  manifest: Record<string, any>;
+  manifest_path: string | null;
+  files: Record<string, string>;
+  preview_path: string | null;
+  elapsed_ms: number;
+}
+
+export interface SavedLayoutItem {
+  name: string;
+  saved_at: string;
+  path: string;
+  figure_dir: string | null;
+  preview_path: string | null;
+  script_path: string | null;
+  script_missing: boolean;
+  inputs_count: number;
+  missing_inputs: string[];
+}
+
+export interface SavedLayoutSaveResponse {
+  ok: boolean;
+  name: string;
+  path: string;
+  saved_at: string;
+  figure_dir: string | null;
+  layout_spec_path: string | null;
+  preview_path: string | null;
+  script_path: string | null;
+  script_missing: boolean;
+  missing_inputs: string[];
+  layout_spec: LayoutSpec;
+}
+
+export interface OpenedLayoutProject {
+  ok: boolean;
+  name: string;
+  path: string;
+  saved_at: string;
+  figure_dir: string | null;
+  layout_spec_path: string | null;
+  preview_path: string | null;
+  script_path: string | null;
+  script_missing: boolean;
+  missing_inputs: string[];
+  layout_spec: LayoutSpec;
 }
 
 export interface FigureAnnotation {
@@ -151,6 +416,10 @@ export interface GeoJsonFeatureCollection {
   meta?: Record<string, any>;
 }
 
+export type RasterClassifyMethod = "continuous" | "unique" | "jenks" | "quantile" | "equal_interval" | "stddev";
+export type VectorStyleMode = "single" | "unique" | "graduated" | "continuous" | "proportional";
+export type VectorClassifyMethod = "jenks" | "quantile" | "equal_interval" | "stddev" | "geometric";
+
 export interface LayerItem {
   id: string;
   path: string;
@@ -165,12 +434,23 @@ export interface LayerItem {
   styleField: string | null;
   breaks: number[];
   palette: string[];
+  vectorStyleMode?: VectorStyleMode;
+  vectorClassifyMethod?: VectorClassifyMethod;
+  vectorNumClasses?: number;
+  vectorCategories?: string[];
+  vectorRange?: [number, number] | null;
+  vectorColormap?: string;
+  useStyleForExport?: boolean;
   band: number;
   bandCount: number;
   colormap: string;
+  classifyMethod?: RasterClassifyMethod;
+  numClasses?: number;
+  useColormapForExport?: boolean;
   bboxWgs84: [number, number, number, number] | null;
   fullBboxWgs84: [number, number, number, number] | null;
   fields: string[];
+  crs?: string | null;
   geometryType?: string;
   totalFeatures?: number;
   truncated?: boolean;
@@ -183,6 +463,51 @@ export interface LayerItem {
   stats?: { min?: number | null; max?: number | null; vmin?: number | null; vmax?: number | null };
   loading?: boolean;
   error?: string;
+}
+
+export interface SessionLayerRecord {
+  path: string;
+  name?: string;
+  kind: "vector" | "raster";
+  role: LayerRole;
+  visible?: boolean;
+  opacity?: number;
+  color?: string;
+  band?: number;
+  colormap?: string;
+  classifyMethod?: RasterClassifyMethod;
+  numClasses?: number;
+  styleField?: string | null;
+  vectorStyleMode?: VectorStyleMode | null;
+  vectorClassifyMethod?: VectorClassifyMethod | null;
+  vectorNumClasses?: number | null;
+  vectorCategories?: string[] | null;
+  vectorRange?: [number, number] | null;
+  vectorColormap?: string | null;
+  useStyleForExport?: boolean;
+  order?: number;
+  useColormapForExport?: boolean;
+}
+
+export interface LayerStylePreference {
+  path: string;
+  name: string;
+  style_mode: VectorStyleMode;
+  field?: string;
+  classify_method?: VectorClassifyMethod;
+  num_classes?: number;
+  colormap?: string;
+  color?: string;
+}
+
+export interface LayerColormapPreference {
+  path: string;
+  name: string;
+  band: number;
+  colormap: string;
+  discrete: boolean;
+  classify_method?: RasterClassifyMethod;
+  num_classes?: number;
 }
 
 export interface HighlightedFeature {

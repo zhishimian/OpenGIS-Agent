@@ -109,6 +109,8 @@ body,
 [data-scale="double_box"] { --scale-pattern: repeating-conic-gradient(#243746 0 25%,white 0 50%) 0 0 / 50% 100%; }
 [data-scale="ticked"] { --scale-pattern: repeating-linear-gradient(90deg,#243746 0 1px,transparent 1px 25%); }
 [data-scale="ticked"] :is(.scale-shape,.maplibregl-ctrl-scale)::after { border-top: 0; }
+[data-north="none"] .north-shape, [data-north="none"] .maplibregl-ctrl-compass { display: none; }
+[data-scale="none"] .scale-shape, [data-scale="none"] .maplibregl-ctrl-scale { display: none; }
 
 /* ---------------------------------------------------------------------------
    Swiss Grid Shell: 48px TopBar + 44px ToolStrip + Generous 3-Column Body

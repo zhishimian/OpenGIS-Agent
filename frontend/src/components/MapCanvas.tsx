@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import maplibregl from "maplibre-gl";
-import { Check, FolderPlus, Map as MapIcon, Mountain, Layers, X } from "lucide-react";
+import { Check, FolderPlus, Map as MapIcon, Layers, Trash2, X } from "lucide-react";
 import { api } from "../api/client";
 import { useStudioStore } from "../store/useStudioStore";
-import { formatLayerDisplayName, isValidWgs84Bbox } from "../utils/layerOrder";
+import { computeLayersUnionBbox, formatLayerDisplayName, isValidWgs84Bbox } from "../utils/layerOrder";
 import { hillshadeTileUrl, missingBasemapProvider } from "../utils/basemap";
 export { missingBasemapProvider } from "../utils/basemap";
 import type { BasemapConfig, BasemapKind, GeoJsonFeatureCollection, LayerItem } from "../types/studio";
@@ -145,13 +146,28 @@ function syncTerrain(map: maplibregl.Map, enabled: boolean) {
   }
 }
 
-function rampFillExpression(layer: LayerItem): any {
-  if (!layer.styleField || layer.breaks.length < 2) return layer.color;
-  const expr: any[] = ["step", ["coalesce", ["to-number", ["get", layer.styleField]], 0], layer.palette[0]];
-  for (let i = 1; i < Math.min(layer.breaks.length - 1, layer.palette.length); i++) {
-    expr.push(layer.breaks[i], layer.palette[i]);
+import {
+  buildLineWidthExpression,
+  buildPointRadiusExpression,
+  buildVectorColorExpression,
+} from "../utils/vectorSymbology";
+import {
+  CRS_GROUPS,
+  CRS_PRESETS,
+  filterCrsPresets,
+  findCrsPreset,
+  formatCrsShortLabel,
+  recommendCrsPreset,
+} from "../utils/crsPresets";
+
+function syncProjection(map: maplibregl.Map, globe: boolean) {
+  try {
+    if (typeof (map as any).setProjection === "function") {
+      (map as any).setProjection({ type: globe ? "globe" : "mercator" });
+    }
+  } catch {
+    // Style not ready or projection unsupported; fallback silently.
   }
-  return expr;
 }
 
 const SYSTEM_PREFIXES = ["ogis-user-aoi-", "ogis-highlight-"];
@@ -172,6 +188,13 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
     basemapLabels,
     terrainEnabled,
     setTerrainEnabled,
+    globeEnabled,
+    activeCrs,
+    activeCrsLabel,
+    customCrsPresets,
+    setActiveCrs,
+    addCustomCrsPreset,
+    removeCustomCrsPreset,
     hillshadeOverlay,
     setHillshadeOverlay,
     basemapConfig,
@@ -215,6 +238,33 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
   const rasterSourceMetaRef = useRef<Map<string, { url: string; coordsKey: string }>>(new Map());
   const rasterSourceListenersRef = useRef<Map<string, (ev: maplibregl.MapSourceDataEvent) => void>>(new Map());
   const terrainActive = terrainEnabled && basemap !== "offline" && !missingProvider;
+  const globeRef = useRef(globeEnabled);
+  globeRef.current = globeEnabled;
+  const [crsMenuOpen, setCrsMenuOpen] = useState(false);
+  const [crsPanelPos, setCrsPanelPos] = useState<{ bottom: number; left: number; maxHeight: number } | null>(null);
+  const [crsQuery, setCrsQuery] = useState("");
+  const [customCrsInput, setCustomCrsInput] = useState("");
+  const [customCrsName, setCustomCrsName] = useState("");
+  const [crsError, setCrsError] = useState<string | null>(null);
+  const [crsValidating, setCrsValidating] = useState(false);
+  const [previewTargetCrs, setPreviewTargetCrs] = useState<string>("");
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewData, setPreviewData] = useState<{
+    resolved_crs: string;
+    name: string;
+    width: number;
+    height: number;
+    graticules: string[];
+    outline: string[];
+    study_box: string | null;
+    distortion_hint: string;
+  } | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const studyBbox = computeLayersUnionBbox(layers);
+  const studyBboxKey = studyBbox ? studyBbox.map((v) => v.toFixed(2)).join(",") : "";
+  const recommendedCrsValue = recommendCrsPreset(studyBbox);
+  const crsTriggerRef = useRef<HTMLButtonElement>(null);
+  const crsPanelRef = useRef<HTMLDivElement>(null);
   const terrainActiveRef = useRef(terrainActive);
   terrainActiveRef.current = terrainActive;
   const hillshadeRef = useRef({ enabled: hillshadeOverlay, basemap });
@@ -270,6 +320,7 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
       rasterSourceMetaRef.current.clear();
       syncHillshade(map, hillshadeRef.current.enabled, hillshadeRef.current.basemap);
       syncTerrain(map, terrainActiveRef.current);
+      syncProjection(map, globeRef.current);
       syncMapLayers();
     };
     const onMoveCursor = (ev: maplibregl.MapMouseEvent) => {
@@ -370,6 +421,91 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
     if (map && styleReadyRef.current) syncHillshade(map, hillshadeOverlay, basemap);
   }, [hillshadeOverlay, basemap]);
 
+  useEffect(() => {
+    const map = mapRef.current;
+    if (map && styleReadyRef.current) syncProjection(map, globeEnabled);
+  }, [globeEnabled]);
+
+  const computeCrsPanelPos = () => {
+    const rect = crsTriggerRef.current?.getBoundingClientRect();
+    if (!rect) return null;
+    const bottom = Math.max(8, window.innerHeight - rect.top + 6);
+    return {
+      bottom,
+      left: Math.max(8, Math.min(rect.left, window.innerWidth - 576)),
+      maxHeight: Math.max(220, rect.top - 16),
+    };
+  };
+
+  useLayoutEffect(() => {
+    if (!crsMenuOpen) return;
+    const updatePosition = () => {
+      const next = computeCrsPanelPos();
+      if (next) setCrsPanelPos(next);
+    };
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", updatePosition, true);
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
+    };
+  }, [crsMenuOpen]);
+
+  useEffect(() => {
+    if (!crsMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (
+        event.target instanceof Node &&
+        !crsTriggerRef.current?.contains(event.target) &&
+        !crsPanelRef.current?.contains(event.target)
+      ) {
+        setCrsMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setCrsMenuOpen(false);
+        crsTriggerRef.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [crsMenuOpen]);
+
+  useEffect(() => {
+    if (!crsMenuOpen) return;
+    const target = (previewTargetCrs || activeCrs || "EPSG:4326").trim();
+    if (!target) return;
+    let cancelled = false;
+    setPreviewLoading(true);
+    setPreviewError(null);
+    const timer = window.setTimeout(() => {
+      void api
+        .previewCrs({ crs: target, study_bbox_wgs84: studyBbox })
+        .then((res) => {
+          if (!cancelled) {
+            setPreviewData(res);
+            setPreviewLoading(false);
+          }
+        })
+        .catch((err: any) => {
+          if (!cancelled) {
+            setPreviewError(err?.message || "无法生成此 CRS 预览");
+            setPreviewLoading(false);
+          }
+        });
+    }, 100);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [crsMenuOpen, previewTargetCrs, activeCrs, studyBboxKey]);
+
   // Fit bounds when triggered (strict WGS84 sanity check)
   useEffect(() => {
     const map = mapRef.current;
@@ -434,7 +570,11 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
         const fillId = `ogis-${lyr.id}-fill`;
         const lineId = `ogis-${lyr.id}-line`;
         const ptId = `ogis-${lyr.id}-pt`;
-        const fillColor = rampFillExpression(lyr);
+        const fillColor = buildVectorColorExpression(lyr);
+        const lineWidth = buildLineWidthExpression(lyr);
+        const ptRadius = buildPointRadiusExpression(lyr);
+        const isLineLayer = (lyr.geometryType || "").toLowerCase().includes("line");
+        const lineColor = isLineLayer ? fillColor : lyr.color;
         if (!map.getLayer(fillId)) {
           map.addLayer({
             id: fillId,
@@ -455,11 +595,12 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
             type: "line",
             source: srcId,
             layout: { visibility: vis },
-            paint: { "line-color": lyr.color, "line-width": 1.6, "line-opacity": lyr.opacity },
+            paint: { "line-color": lineColor, "line-width": lineWidth, "line-opacity": lyr.opacity },
           });
         } else {
           map.setLayoutProperty(lineId, "visibility", vis);
-          map.setPaintProperty(lineId, "line-color", lyr.color);
+          map.setPaintProperty(lineId, "line-color", lineColor);
+          map.setPaintProperty(lineId, "line-width", lineWidth);
           map.setPaintProperty(lineId, "line-opacity", lyr.opacity);
         }
         if (!map.getLayer(ptId)) {
@@ -471,7 +612,7 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
             layout: { visibility: vis },
             paint: {
               "circle-color": fillColor,
-              "circle-radius": 5,
+              "circle-radius": ptRadius,
               "circle-stroke-width": 1.2,
               "circle-stroke-color": "#ffffff",
               "circle-opacity": lyr.opacity,
@@ -480,6 +621,7 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
         } else {
           map.setLayoutProperty(ptId, "visibility", vis);
           map.setPaintProperty(ptId, "circle-color", fillColor);
+          map.setPaintProperty(ptId, "circle-radius", ptRadius);
           map.setPaintProperty(ptId, "circle-opacity", lyr.opacity);
         }
         drawOrderIds.push(fillId, lineId, ptId);
@@ -896,13 +1038,6 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
         />
 
         <div className="absolute top-3 left-3 z-10 flex gap-2">
-        <button
-          type="button" aria-pressed={terrainActive} disabled={basemap === "offline" || !!missingProvider}
-          onClick={() => setTerrainEnabled(!terrainEnabled)}
-          className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium shadow-md disabled:opacity-50 ${terrainActive ? "border-teal-700 bg-teal-700 text-white" : "border-slate-300 bg-white text-slate-700"}`}
-        >
-          <Mountain size={15} /> 3D 地形
-        </button>
         <button type="button" aria-pressed={hillshadeOverlay} onClick={() => void setHillshadeOverlay(!hillshadeOverlay)}
           className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium shadow-md ${hillshadeOverlay ? "border-teal-700 bg-teal-700 text-white" : "border-slate-300 bg-white text-slate-700"}`}>
           <Layers size={15} /> 山体阴影
@@ -1091,13 +1226,280 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
 
       {/* Bottom ArcGIS Pro Status Strip */}
       <div className="h-7 px-3 bg-[#f8faf9] border-t border-[#d8e0dc] flex items-center justify-between text-[11px] text-[#4b5b63] shrink-0">
-        <div className="flex items-center gap-3 font-mono truncate">
-          <span>Z{cursorInfo.zoom.toFixed(1)}</span>
-          <span>
+        <div className="flex items-center gap-3 font-mono min-w-0">
+          <span className="shrink-0">Z{cursorInfo.zoom.toFixed(1)}</span>
+          <span className="truncate">
             {cursorInfo.lon.toFixed(4)}°E, {cursorInfo.lat.toFixed(4)}°N
           </span>
-          <span>EPSG:4326</span>
-          {selectedFids.length > 0 && <span className="text-[#0f766e]">已选 {selectedFids.length}</span>}
+          <div className="relative shrink-0">
+            <button
+              ref={crsTriggerRef}
+              type="button"
+              aria-label={`当前坐标系 ${activeCrs}`}
+              aria-expanded={crsMenuOpen}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (!crsMenuOpen) {
+                  const pos = computeCrsPanelPos();
+                  if (pos) setCrsPanelPos(pos);
+                  setCustomCrsInput(activeCrs);
+                  setPreviewTargetCrs(activeCrs);
+                  setCrsQuery("");
+                  setCrsError(null);
+                  setCrsMenuOpen(true);
+                } else {
+                  setCrsMenuOpen(false);
+                }
+              }}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#cbd5d0] bg-white hover:border-[#0f766e] hover:text-[#0f766e] text-[#172126] cursor-pointer transition-colors"
+              title={`切换坐标系 / 目标投影（当前：${activeCrs}）`}
+            >
+              <span>{activeCrsLabel || formatCrsShortLabel(activeCrs, customCrsPresets)}</span>
+              <span aria-hidden="true" className="text-[9px] text-[#6c7b82]">▾</span>
+            </button>
+            {crsMenuOpen &&
+              crsPanelPos &&
+              typeof document !== "undefined" &&
+              createPortal(
+                <div
+                  ref={crsPanelRef}
+                  role="dialog"
+                  aria-label="坐标系 / 目标投影"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => e.stopPropagation()}
+                  style={{
+                    position: "fixed",
+                    bottom: crsPanelPos.bottom,
+                    left: crsPanelPos.left,
+                    maxHeight: crsPanelPos.maxHeight,
+                  }}
+                  className="z-[9999] w-[560px] max-w-[calc(100vw-16px)] overflow-y-auto rounded-lg border border-[#d8e0dc] bg-white p-3 shadow-xl text-xs font-sans text-[#172126] space-y-2.5"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold">坐标系 / 目标投影</span>
+                    <button
+                      type="button"
+                      onClick={() => setCrsMenuOpen(false)}
+                      className="text-[#6c7b82] hover:text-[#172126] cursor-pointer"
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                  <p className="text-[10px] text-amber-700 bg-amber-50/80 border border-amber-200/70 rounded px-2 py-1 leading-relaxed">
+                    注：所选坐标系仅用于正式出图与图层重投影，交互底图暂不支持投影效果预览，可通过下图了解实时投影预览。
+                  </p>
+                  <div className="grid grid-cols-[1fr_248px] gap-3 items-start">
+                    <div className="space-y-2 min-w-0">
+                      <input
+                        value={crsQuery}
+                        onChange={(e) => setCrsQuery(e.target.value)}
+                        placeholder="搜索预设（如 4490、Albers、UTM、青藏）…"
+                        className="w-full h-7 px-2 rounded border border-[#d8e0dc] text-[11px] focus:outline-none focus:border-[#0f766e]"
+                      />
+                      <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
+                        {(() => {
+                          let all = CRS_PRESETS;
+                          try {
+                            const safeCustom = Array.isArray(customCrsPresets) ? customCrsPresets : [];
+                            all = filterCrsPresets([...safeCustom, ...CRS_PRESETS], crsQuery);
+                          } catch {
+                            all = CRS_PRESETS;
+                          }
+                          if (all.length === 0) {
+                            return <div className="px-2 py-3 text-center text-[11px] text-[#6c7b82]">无匹配预设，可在下方输入自定义 CRS</div>;
+                          }
+                          return CRS_GROUPS.map((grp) => {
+                            const items = all.filter((p) => p.group === grp.id);
+                            if (!items.length) return null;
+                            return (
+                              <div key={grp.id}>
+                                <div className="text-[10px] font-medium text-[#6c7b82] mb-0.5">{grp.label}</div>
+                                {items.map((p) => {
+                                  const isRecommended = p.value === recommendedCrsValue;
+                                  return (
+                                    <div key={p.id} className="flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        onMouseEnter={() => setPreviewTargetCrs(p.value)}
+                                        onFocus={() => setPreviewTargetCrs(p.value)}
+                                        onClick={() => {
+                                          setActiveCrs(p.value, p.shortLabel);
+                                          setPreviewTargetCrs(p.value);
+                                          setCrsError(null);
+                                          setToast(`已切换出图坐标系：${p.label}`);
+                                          setCrsMenuOpen(false);
+                                        }}
+                                        className={`flex-1 min-w-0 text-left px-2 py-1 rounded text-[11px] cursor-pointer flex items-center justify-between gap-1.5 ${
+                                          activeCrs === p.value ? "bg-[#eaf5f3] text-[#0f766e] font-medium" : "hover:bg-[#f4f7f6]"
+                                        }`}
+                                        title={`${p.label}${p.desc ? `\n${p.desc}` : ""}\n${p.value}`}
+                                      >
+                                        <span className="truncate">{p.label}</span>
+                                        <span className="flex items-center gap-1 shrink-0">
+                                          {isRecommended && (
+                                            <span className="px-1 py-0.2 rounded bg-amber-100 text-amber-800 text-[9px] font-medium">推荐</span>
+                                          )}
+                                          {p.badge && (
+                                            <span className="px-1 py-0.2 rounded bg-slate-100 text-slate-600 text-[9px]">{p.badge}</span>
+                                          )}
+                                        </span>
+                                      </button>
+                                      {p.isCustom && (
+                                        <button
+                                          type="button"
+                                          title="删除此自定义预设"
+                                          onClick={() => removeCustomCrsPreset(p.id)}
+                                          className="p-1 rounded text-[#6c7b82] hover:text-rose-600 hover:bg-rose-50 cursor-pointer shrink-0"
+                                        >
+                                          <Trash2 size={11} />
+                                        </button>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            );
+                          });
+                        })()}
+                      </div>
+                    </div>
+
+                    {/* Right: Live 240x150 SVG Projection Preview */}
+                    <div className="rounded-md border border-[#e7ece9] bg-[#f8faf9] p-2 space-y-1.5">
+                      <div className="flex items-center justify-between text-[10px] text-[#4b5b63]">
+                        <span className="font-medium">实时投影预览</span>
+                        {previewLoading && <span className="text-[#0f766e]">计算中…</span>}
+                      </div>
+                      <div className="w-[232px] h-[145px] rounded border border-[#d8e0dc] bg-white overflow-hidden flex items-center justify-center">
+                        {previewError ? (
+                          <span className="px-2 text-center text-[10px] text-rose-600">{previewError}</span>
+                        ) : previewData ? (
+                          <svg
+                            viewBox={`0 0 ${previewData.width} ${previewData.height}`}
+                            className={`w-full h-full transition-opacity ${previewLoading ? "opacity-50" : "opacity-100"}`}
+                            aria-label="投影变形预览图"
+                          >
+                            {previewData.graticules.map((pts, i) => (
+                              <polyline key={`g-${i}`} points={pts} fill="none" stroke="#e2e8f0" strokeWidth={0.7} />
+                            ))}
+                            {previewData.outline.map((pts, i) => (
+                              <polyline key={`o-${i}`} points={pts} fill="#cbd5e1" fillOpacity={0.35} stroke="#64748b" strokeWidth={0.8} />
+                            ))}
+                            {previewData.study_box && (
+                              <polygon points={previewData.study_box} fill="#0f766e" fillOpacity={0.18} stroke="#b52a24" strokeWidth={1.4} />
+                            )}
+                          </svg>
+                        ) : (
+                          <div className="w-full h-full animate-pulse bg-slate-100" />
+                        )}
+                      </div>
+                      <div className="space-y-0.5 text-[10px] leading-snug">
+                        <div className="font-medium text-[#172126] truncate" title={previewData?.name || previewTargetCrs}>
+                          {findCrsPreset(previewTargetCrs || activeCrs, customCrsPresets)?.shortLabel || previewData?.resolved_crs || activeCrs}
+                        </div>
+                        {previewData?.distortion_hint && (
+                          <div className="text-[#0f766e]">{previewData.distortion_hint}</div>
+                        )}
+                        {findCrsPreset(previewTargetCrs || activeCrs, customCrsPresets)?.desc && (
+                          <div className="text-[#6c7b82] line-clamp-2">
+                            {findCrsPreset(previewTargetCrs || activeCrs, customCrsPresets)?.desc}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      const raw = customCrsInput.trim();
+                      if (!raw) {
+                        setCrsError("请输入 EPSG 代码、PROJ 字符串或 WKT。");
+                        return;
+                      }
+                      setCrsValidating(true);
+                      setCrsError(null);
+                      try {
+                        const res = await api.validateCrs({ crs: raw, lon: cursorInfo.lon, lat: cursorInfo.lat });
+                        const label = customCrsName.trim() || res.resolved_crs;
+                        setActiveCrs(res.resolved_crs, label);
+                        setToast(`已切换出图坐标系：${label} (${res.resolved_crs})`);
+                        setCrsMenuOpen(false);
+                      } catch (err: any) {
+                        setCrsError(err?.message || "无效的坐标系定义，请检查 EPSG/PROJ/WKT 格式。");
+                      } finally {
+                        setCrsValidating(false);
+                      }
+                    }}
+                    className="pt-2 border-t border-[#e7ece9] space-y-1.5"
+                  >
+                    <div className="text-[10px] font-medium text-[#6c7b82]">自定义 CRS（支持 EPSG / PROJ / WKT）</div>
+                    <input
+                      value={customCrsInput}
+                      onChange={(e) => {
+                        setCustomCrsInput(e.target.value);
+                        if (crsError) setCrsError(null);
+                      }}
+                      placeholder="EPSG:4326 或 +proj=... 或 WKT"
+                      className="w-full h-7 px-2 rounded border border-[#d8e0dc] text-[11px] font-mono focus:outline-none focus:border-[#0f766e]"
+                    />
+                    <input
+                      value={customCrsName}
+                      onChange={(e) => setCustomCrsName(e.target.value)}
+                      placeholder="可选名称（用于保存为常用，如 我的研究区Albers）"
+                      className="w-full h-7 px-2 rounded border border-[#d8e0dc] text-[11px] focus:outline-none focus:border-[#0f766e]"
+                    />
+                    {crsError && (
+                      <div role="alert" className="px-2 py-1 rounded bg-rose-50 border border-rose-200 text-rose-700 text-[11px]">
+                        {crsError}
+                      </div>
+                    )}
+                    <div className="flex gap-1.5">
+                      <button
+                        type="submit"
+                        disabled={crsValidating}
+                        className="flex-1 h-7 rounded bg-[#0f766e] hover:bg-[#115e59] text-white text-[11px] disabled:opacity-50 cursor-pointer"
+                      >
+                        {crsValidating ? "校验中…" : "校验并应用"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={crsValidating}
+                        onClick={async () => {
+                          const raw = customCrsInput.trim();
+                          if (!raw) {
+                            setCrsError("请先输入要保存的 CRS 定义。");
+                            return;
+                          }
+                          setCrsValidating(true);
+                          setCrsError(null);
+                          try {
+                            const res = await api.validateCrs({ crs: raw, lon: cursorInfo.lon, lat: cursorInfo.lat });
+                            const saved = addCustomCrsPreset({
+                              label: customCrsName.trim() || res.name || res.resolved_crs,
+                              value: res.resolved_crs,
+                            });
+                            setActiveCrs(saved.value, saved.shortLabel);
+                            setCustomCrsName("");
+                            setToast(`已保存并切换出图坐标系：${saved.label}`);
+                            setCrsMenuOpen(false);
+                          } catch (err: any) {
+                            setCrsError(err?.message || "无效的坐标系定义，无法保存。");
+                          } finally {
+                            setCrsValidating(false);
+                          }
+                        }}
+                        className="px-2.5 h-7 rounded border border-[#0f766e] text-[#0f766e] hover:bg-[#eaf5f3] text-[11px] disabled:opacity-50 cursor-pointer"
+                      >
+                        保存为常用
+                      </button>
+                    </div>
+                  </form>
+                </div>,
+                document.body
+              )}
+          </div>
+          {selectedFids.length > 0 && <span className="text-[#0f766e] shrink-0">已选 {selectedFids.length}</span>}
         </div>
         {activeVecLayer && (
           <button

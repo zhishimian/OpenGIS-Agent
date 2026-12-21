@@ -66,6 +66,108 @@ CSV_LAT_CANDIDATES = ("lat", "latitude", "y", "wd", "纬度")
 MAX_CSV_PREVIEW_ROWS = 50_000
 
 
+def _compute_jenks_breaks(sample: Any, k: int) -> list[float]:
+    """Fast Fisher-Jenks natural breaks implementation (pure NumPy/Python, bounded sample)."""
+    import numpy as np
+
+    vals = np.sort(np.asarray(sample, dtype=np.float64))
+    n = int(vals.size)
+    if n == 0:
+        return [0.0, 1.0]
+    k = max(2, min(int(k), n))
+    if vals[0] == vals[-1]:
+        return [float(vals[0]), float(vals[-1])]
+    # Subsample deterministically to <= 250 values so DP stays < 10ms
+    if n > 250:
+        idx = np.linspace(0, n - 1, 250, dtype=int)
+        vals = vals[idx]
+        n = int(vals.size)
+    # Prefix sums for O(1) segment variance
+    cs = np.concatenate(([0.0], np.cumsum(vals)))
+    cs2 = np.concatenate(([0.0], np.cumsum(vals * vals)))
+
+    def _ssd(lo: int, hi: int) -> float:
+        cnt = hi - lo
+        s = cs[hi] - cs[lo]
+        s2 = cs2[hi] - cs2[lo]
+        return max(0.0, float(s2 - (s * s) / cnt))
+
+    lower = np.zeros((k + 1, n + 1), dtype=np.int32)
+    var_mat = np.full((k + 1, n + 1), np.inf, dtype=np.float64)
+    for j in range(1, n + 1):
+        var_mat[1, j] = _ssd(0, j)
+        lower[1, j] = 1
+
+    for c in range(2, k + 1):
+        for j in range(c, n + 1):
+            best_v = np.inf
+            best_m = c
+            for m in range(c - 1, j):
+                cand = var_mat[c - 1, m] + _ssd(m, j)
+                if cand < best_v:
+                    best_v = cand
+                    best_m = m
+            var_mat[c, j] = best_v
+            lower[c, j] = best_m + 1
+
+    breaks = [0.0] * (k + 1)
+    breaks[0] = float(vals[0])
+    breaks[k] = float(vals[-1])
+    pos = n
+    for c in range(k, 1, -1):
+        split_idx = max(1, min(n - 1, int(lower[c, pos]) - 1))
+        breaks[c - 1] = float(vals[split_idx])
+        pos = split_idx
+    return breaks
+
+
+def _compute_classification_breaks(raw_vals: Any, method: str, n_classes: int) -> list[float]:
+    """Compute sorted break edges `[e0, e1, ..., ek]` for ArcGIS-style raster classification."""
+    import numpy as np
+
+    k = max(2, min(int(n_classes), 12))
+    vmin = float(np.min(raw_vals))
+    vmax = float(np.max(raw_vals))
+    if not math.isfinite(vmax - vmin) or vmax <= vmin:
+        return [vmin, vmin + 1.0]
+
+    sample = raw_vals[:: max(1, raw_vals.size // 4000)] if raw_vals.size > 4000 else raw_vals
+    m = method.strip().lower()
+    if m == "equal_interval":
+        return [float(x) for x in np.linspace(vmin, vmax, k + 1)]
+    if m == "geometric":
+        shift = (abs(vmin) + 1.0) if vmin <= 0.0 else 0.0
+        lo_g = vmin + shift
+        hi_g = vmax + shift
+        edges = [float(x - shift) for x in np.geomspace(lo_g, hi_g, k + 1)]
+        edges[0] = vmin
+        edges[-1] = vmax
+        return edges
+    if m == "quantile":
+        qs = np.linspace(0.0, 100.0, k + 1)
+        edges = [float(x) for x in np.percentile(sample, qs)]
+        edges[0] = vmin
+        edges[-1] = vmax
+        return edges
+    if m == "jenks":
+        return _compute_jenks_breaks(sample, k)
+    if m == "stddev":
+        mean = float(np.mean(sample))
+        std = float(np.std(sample))
+        if std <= 0 or not math.isfinite(std):
+            return [float(x) for x in np.linspace(vmin, vmax, k + 1)]
+        half = k // 2
+        if k % 2 == 0:
+            offsets = [-(half - 0.5 - i) for i in range(half)] + [0.5 + i for i in range(half)]
+            # k-1 interior edges -> k classes
+            inner = [mean + o * std for o in offsets[: k - 1]]
+        else:
+            inner = [mean + (i - (k - 1) / 2.0) * std for i in range(1, k)]
+        clamped = sorted(max(vmin, min(vmax, e)) for e in inner)
+        return [vmin, *clamped, vmax]
+    return [float(x) for x in np.linspace(vmin, vmax, k + 1)]
+
+
 def _read_csv_df(file_path: Path, *, nrows: int | None = None):
     import pandas as pd
 
@@ -736,6 +838,8 @@ class SpatialService:
         colormap: str = "viridis",
         p_low: float = 2.0,
         p_high: float = 98.0,
+        classify_method: str | None = None,
+        num_classes: int | None = None,
     ) -> dict[str, Any]:
         import matplotlib
         import numpy as np
@@ -745,10 +849,12 @@ class SpatialService:
         st = file_path.stat() if file_path.is_file() else None
         mtime_ns = st.st_mtime_ns if st else 0
         size = st.st_size if st else 0
+        norm_method = (classify_method or "").strip().lower() or None
+        eff_classes = max(2, min(int(num_classes), 12)) if num_classes is not None else None
 
         data_sig = f"{authorized_uri}|{mtime_ns}|{size}|{bbox}|{width}x{height}|{band}"
         data_key = hashlib.sha256(data_sig.encode("utf-8")).hexdigest()
-        png_sig = f"{data_sig}|{colormap}|{p_low}-{p_high}"
+        png_sig = f"{data_sig}|{colormap}|{p_low}-{p_high}|{norm_method}|{eff_classes}"
         cache_key = hashlib.sha256(png_sig.encode("utf-8")).hexdigest()
 
         if cached := self._cache_get(cache_key):
@@ -829,33 +935,134 @@ class SpatialService:
                 else:
                     dmin = float(np.min(raw_vals))
                     dmax = float(np.max(raw_vals))
-                    lo, hi = _percentiles(raw_vals)
-                    if not math.isfinite(hi - lo) or hi <= lo:
-                        lo, hi = dmin, dmax
-                    span = (hi - lo) if hi > lo else 1.0
-                    norm = np.clip((np.where(valid, arr, lo) - lo) / span, 0.0, 1.0)
-                    if colormap in matplotlib.colormaps:
-                        cmap = matplotlib.colormaps[colormap]
-                    else:
+                    from matplotlib import colors as mcolors
+                    from gis_agent.integrations.plotting.palettes import (
+                        DIVERGING_PALETTES,
+                        QUALITATIVE_PALETTES,
+                        get_scientific_cmap,
+                    )
+
+                    def _resolve_any_cmap(name: str):
+                        if name in QUALITATIVE_PALETTES:
+                            return mcolors.ListedColormap(list(QUALITATIVE_PALETTES[name])), True
+                        if name in matplotlib.colormaps:
+                            return matplotlib.colormaps[name], False
                         try:
-                            from gis_agent.integrations.plotting.palettes import (
-                                DIVERGING_PALETTES,
-                                get_scientific_cmap,
-                            )
-                            kind_p = "diverging" if colormap in DIVERGING_PALETTES else "sequential"
-                            cmap = get_scientific_cmap(kind_p, colormap)
+                            kind_p = "diverging" if name in DIVERGING_PALETTES else "sequential"
+                            return get_scientific_cmap(kind_p, name), False
                         except Exception:
-                            cmap = matplotlib.colormaps["viridis"]
-                    rgba = cmap(norm)
-                    rgba[:, :, 3] = np.where(valid, 1.0, 0.0)
-                    rgba_u8 = np.clip(rgba * 255.0, 0, 255).astype(np.uint8)
-                    stats = {
-                        "min": round(dmin, 6),
-                        "max": round(dmax, 6),
-                        "vmin": round(lo, 6),
-                        "vmax": round(hi, 6),
-                        "mode": "single",
-                    }
+                            return matplotlib.colormaps["viridis"], False
+
+                    cmap, is_qualitative = _resolve_any_cmap(colormap)
+                    active_method = norm_method
+                    if active_method is None:
+                        active_method = "auto_discrete" if is_qualitative else "continuous"
+                    if active_method == "continuous" and is_qualitative:
+                        # Respect explicit continuous choice only if not qualitative; qualitative stays discrete
+                        active_method = "auto_discrete"
+
+                    rgba = np.zeros((out_h, out_w, 4), dtype=np.float32)
+
+                    if active_method in {"unique", "auto_discrete"}:
+                        colors_list = (
+                            list(QUALITATIVE_PALETTES[colormap])
+                            if is_qualitative
+                            else [mcolors.to_hex(c) for c in cmap(np.linspace(0.0, 1.0, eff_classes or 8))]
+                        )
+                        n_colors = len(colors_list)
+                        palette_rgba = np.asarray([mcolors.to_rgba(c) for c in colors_list], dtype=np.float32)
+
+                        sample_vals = (
+                            raw_vals[:: max(1, raw_vals.size // 100_000)]
+                            if raw_vals.size > 100_000
+                            else raw_vals
+                        )
+                        is_int_like = bool(np.all(np.abs(sample_vals - np.rint(sample_vals)) < 1e-4))
+                        uniq_vals: np.ndarray | None = None
+                        if is_int_like and bool(np.all(np.abs(raw_vals - np.rint(raw_vals)) < 1e-4)):
+                            cand_uniq = np.unique(np.rint(raw_vals))
+                            if 1 <= cand_uniq.size <= 64:
+                                uniq_vals = np.sort(cand_uniq)
+
+                        if uniq_vals is not None:
+                            class_idx = np.searchsorted(uniq_vals, np.rint(raw_vals)) % n_colors
+                            rgba[valid] = palette_rgba[class_idx]
+                            stats = {
+                                "min": round(dmin, 6),
+                                "max": round(dmax, 6),
+                                "vmin": round(dmin, 6),
+                                "vmax": round(dmax, 6),
+                                "mode": "discrete",
+                                "classify_method": "unique",
+                                "class_count": int(uniq_vals.size),
+                                "classes": [int(v) for v in uniq_vals],
+                            }
+                        else:
+                            lo, hi = _percentiles(raw_vals)
+                            if not math.isfinite(hi - lo) or hi <= lo:
+                                lo, hi = dmin, dmax
+                            span = (hi - lo) if hi > lo else 1.0
+                            norm_valid = np.clip((raw_vals - lo) / span, 0.0, 1.0)
+                            bins = np.minimum(n_colors - 1, (norm_valid * n_colors).astype(np.int32))
+                            rgba[valid] = palette_rgba[bins]
+                            stats = {
+                                "min": round(dmin, 6),
+                                "max": round(dmax, 6),
+                                "vmin": round(lo, 6),
+                                "vmax": round(hi, 6),
+                                "mode": "discrete_binned",
+                                "classify_method": "equal_interval",
+                                "class_count": int(n_colors),
+                            }
+                        rgba[:, :, 3] = np.where(valid, 1.0, 0.0)
+                        rgba_u8 = np.clip(rgba * 255.0, 0, 255).astype(np.uint8)
+                    elif active_method in {"jenks", "quantile", "equal_interval", "stddev"}:
+                        k_cls = eff_classes or (len(QUALITATIVE_PALETTES[colormap]) if is_qualitative else 5)
+                        edges = _compute_classification_breaks(raw_vals, active_method, k_cls)
+                        actual_k = max(1, len(edges) - 1)
+                        if is_qualitative:
+                            q_cols = list(QUALITATIVE_PALETTES[colormap])
+                            cls_rgba = np.asarray(
+                                [mcolors.to_rgba(q_cols[i % len(q_cols)]) for i in range(actual_k)],
+                                dtype=np.float32,
+                            )
+                        else:
+                            cls_rgba = np.asarray(cmap(np.linspace(0.0, 1.0, actual_k)), dtype=np.float32)
+                        inner_edges = np.asarray(edges[1:-1], dtype=np.float64)
+                        if inner_edges.size > 0:
+                            cls_idx = np.clip(np.digitize(raw_vals, inner_edges, right=False), 0, actual_k - 1)
+                        else:
+                            cls_idx = np.zeros(raw_vals.shape, dtype=np.int32)
+                        rgba[valid] = cls_rgba[cls_idx]
+                        rgba[:, :, 3] = np.where(valid, 1.0, 0.0)
+                        rgba_u8 = np.clip(rgba * 255.0, 0, 255).astype(np.uint8)
+                        stats = {
+                            "min": round(dmin, 6),
+                            "max": round(dmax, 6),
+                            "vmin": round(dmin, 6),
+                            "vmax": round(dmax, 6),
+                            "mode": "classified",
+                            "classify_method": active_method,
+                            "class_count": int(actual_k),
+                            "breaks": [round(float(b), 6) for b in edges],
+                        }
+                    else:
+                        lo, hi = _percentiles(raw_vals)
+                        if not math.isfinite(hi - lo) or hi <= lo:
+                            lo, hi = dmin, dmax
+                        span = (hi - lo) if hi > lo else 1.0
+                        norm = np.clip((np.where(valid, arr, lo) - lo) / span, 0.0, 1.0)
+                        rgba = cmap(norm)
+                        rgba[:, :, 3] = np.where(valid, 1.0, 0.0)
+                        rgba_u8 = np.clip(rgba * 255.0, 0, 255).astype(np.uint8)
+                        stats = {
+                            "min": round(dmin, 6),
+                            "max": round(dmax, 6),
+                            "vmin": round(lo, 6),
+                            "vmax": round(hi, 6),
+                            "mode": "single",
+                            "classify_method": "continuous",
+                        }
 
             buf = io.BytesIO()
             Image.fromarray(rgba_u8, mode="RGBA").save(buf, format="PNG", compress_level=1)
@@ -982,6 +1189,8 @@ class SpatialService:
         order: str = "asc",
         query: str | None = None,
         stats_field: str | None = None,
+        classify_method: str | None = None,
+        num_classes: int | None = None,
     ) -> dict[str, Any]:
         import numpy as np
         import pandas as pd
@@ -1034,26 +1243,81 @@ class SpatialService:
 
         stats_summary: dict[str, Any] | None = None
         if stats_field and stats_field in df.columns:
-            series = pd.to_numeric(df[stats_field], errors="coerce").dropna()
-            if len(series):
-                vals = series.to_numpy(dtype=float)
+            raw_col = df[stats_field]
+            non_null = raw_col.dropna()
+            num_series = pd.to_numeric(raw_col, errors="coerce").dropna()
+            # Treat column as numeric when at least 80% of non-null values parse as finite numbers
+            is_numeric = bool(len(non_null) > 0 and (len(num_series) / len(non_null)) >= 0.8)
+            field_type = "numeric" if is_numeric else "categorical"
+            req_method = (classify_method or "").strip().lower() or None
+            eff_k = max(3, min(int(num_classes), 10)) if num_classes is not None else 5
+
+            if req_method == "unique":
+                str_vals = non_null.astype(str)
+                vc = str_vals.value_counts()
+                top_vc = vc.iloc[:32]
+                other_count = int(vc.iloc[32:].sum()) if len(vc) > 32 else 0
+                cats = [str(k) for k in top_vc.index.tolist()]
+                if is_numeric:
+                    try:
+                        cats_sorted = sorted(cats, key=lambda x: float(x))
+                    except ValueError:
+                        cats_sorted = sorted(cats)
+                else:
+                    cats_sorted = sorted(cats)
+                stats_summary = {
+                    "field": stats_field,
+                    "field_type": field_type,
+                    "classify_method": "unique",
+                    "count": int(len(non_null)),
+                    "categories": cats_sorted,
+                    "category_counts": [{"value": str(k), "count": int(v)} for k, v in top_vc.items()],
+                    "other_count": other_count,
+                    "total_unique": int(len(vc)),
+                }
+                if len(num_series):
+                    vals = num_series.to_numpy(dtype=float)
+                    stats_summary["min"] = float(vals.min())
+                    stats_summary["max"] = float(vals.max())
+            elif len(num_series):
+                vals = num_series.to_numpy(dtype=float)
                 vmin, vmax = float(vals.min()), float(vals.max())
-                q_breaks = [float(x) for x in np.quantile(vals, [0.0, 0.2, 0.4, 0.6, 0.8, 1.0])]
-                eq_breaks = [float(x) for x in np.linspace(vmin, vmax, 6)]
+                active_method = req_method if req_method in {"jenks", "quantile", "equal_interval", "stddev", "geometric"} else "quantile"
+                chosen_breaks = _compute_classification_breaks(vals, active_method, eff_k)
+                q_breaks = _compute_classification_breaks(vals, "quantile", eff_k)
+                eq_breaks = _compute_classification_breaks(vals, "equal_interval", eff_k)
                 hist_counts, hist_edges = np.histogram(vals, bins=12)
                 stats_summary = {
                     "field": stats_field,
+                    "field_type": field_type,
+                    "classify_method": active_method,
+                    "num_classes": eff_k,
                     "count": int(len(vals)),
                     "min": vmin,
                     "max": vmax,
                     "mean": float(vals.mean()),
                     "median": float(np.median(vals)),
+                    "breaks": chosen_breaks,
                     "quantile_breaks": q_breaks,
                     "equal_interval_breaks": eq_breaks,
                     "histogram": [
                         {"start": float(hist_edges[i]), "end": float(hist_edges[i + 1]), "count": int(hist_counts[i])}
                         for i in range(len(hist_counts))
                     ],
+                }
+            else:
+                str_vals = non_null.astype(str)
+                vc = str_vals.value_counts()
+                top_vc = vc.iloc[:32]
+                stats_summary = {
+                    "field": stats_field,
+                    "field_type": "categorical",
+                    "classify_method": "unique",
+                    "count": int(len(non_null)),
+                    "categories": sorted(str(k) for k in top_vc.index.tolist()),
+                    "category_counts": [{"value": str(k), "count": int(v)} for k, v in top_vc.items()],
+                    "other_count": int(vc.iloc[32:].sum()) if len(vc) > 32 else 0,
+                    "total_unique": int(len(vc)),
                 }
 
         if query and query.strip():
@@ -1089,3 +1353,376 @@ class SpatialService:
             "rows": rows,
             "stats": stats_summary,
         }
+
+    def validate_crs(
+        self,
+        raw_crs: str,
+        *,
+        lon: float | None = None,
+        lat: float | None = None,
+    ) -> dict[str, Any]:
+        """Validate EPSG/PROJ string via pyproj.CRS.from_user_input (supports 'auto_utm')."""
+        from pyproj import CRS
+
+        cleaned = (raw_crs or "").strip()
+        if not cleaned:
+            raise ValueError("坐标系不能为空。")
+
+        if cleaned.lower() == "auto_utm":
+            if lon is not None and lat is not None and math.isfinite(lon) and math.isfinite(lat):
+                zone = max(1, min(60, int((float(lon) + 180.0) // 6.0) + 1))
+                epsg = (32600 + zone) if float(lat) >= 0.0 else (32700 + zone)
+                crs_obj = CRS.from_epsg(epsg)
+                return {
+                    "ok": True,
+                    "input": cleaned,
+                    "resolved_crs": f"EPSG:{epsg}",
+                    "name": crs_obj.name,
+                    "is_geographic": False,
+                    "is_projected": True,
+                    "proj4": crs_obj.to_proj4(),
+                }
+            return {
+                "ok": True,
+                "input": cleaned,
+                "resolved_crs": "auto_utm",
+                "name": "自动 UTM 投影（按数据中心计算）",
+                "is_geographic": False,
+                "is_projected": True,
+                "proj4": "",
+            }
+
+        try:
+            crs_obj = CRS.from_user_input(cleaned)
+        except Exception as exc:
+            raise ValueError(f"无效的坐标系/投影定义：{cleaned} ({exc})") from exc
+
+        auth = crs_obj.to_authority()
+        resolved = f"{auth[0]}:{auth[1]}" if auth else (crs_obj.to_proj4() or cleaned)
+        return {
+            "ok": True,
+            "input": cleaned,
+            "resolved_crs": resolved,
+            "name": crs_obj.name,
+            "is_geographic": bool(crs_obj.is_geographic),
+            "is_projected": bool(crs_obj.is_projected),
+            "proj4": crs_obj.to_proj4() or "",
+        }
+
+    def reproject_layer(
+        self,
+        authorized_uri: str,
+        *,
+        target_crs: str,
+        output_dir: Path,
+    ) -> dict[str, Any]:
+        """Reproject a vector (geopandas) or raster (rasterio.warp) into a NEW file under output_dir."""
+        import numpy as np
+        from pyproj import CRS, Transformer
+
+        file_path, layer_name = _split_uri(authorized_uri)
+        if not file_path.is_file():
+            raise FileNotFoundError(f"源图层文件不存在：{file_path}")
+
+        meta = self.get_layer_meta(authorized_uri)
+        kind = meta.get("kind")
+        if kind not in {"vector", "raster"}:
+            raise ValueError(f"仅支持矢量或栅格图层重投影，当前类型为：{kind}")
+
+        # Resolve auto_utm using source layer WGS84 center when available
+        bbox_wgs84 = meta.get("bbox_wgs84")
+        center_lon = 0.5 * (float(bbox_wgs84[0]) + float(bbox_wgs84[2])) if isinstance(bbox_wgs84, list) and len(bbox_wgs84) == 4 else None
+        center_lat = 0.5 * (float(bbox_wgs84[1]) + float(bbox_wgs84[3])) if isinstance(bbox_wgs84, list) and len(bbox_wgs84) == 4 else None
+        validated = self.validate_crs(target_crs, lon=center_lon, lat=center_lat)
+        if validated["resolved_crs"] == "auto_utm":
+            raise ValueError("无法自动计算 UTM 分带：源图层缺少有效 WGS84 坐标范围。")
+        dst_crs = CRS.from_user_input(validated["resolved_crs"])
+
+        raw_tag = validated["resolved_crs"].replace(":", "_").replace("+", "").replace(" ", "_").replace("=", "")
+        slug_tag = "".join(ch for ch in raw_tag if ch.isalnum() or ch in {"_", "-"})[:28] or "reproj"
+        output_dir.mkdir(parents=True, exist_ok=True)
+        out_ext = ".tif" if kind == "raster" else (file_path.suffix.lower() if file_path.suffix.lower() in {".geojson", ".gpkg"} else ".gpkg")
+        base_stem = f"{file_path.stem}_{slug_tag}"
+        out_path = (output_dir / f"{base_stem}{out_ext}").resolve()
+        counter = 2
+        while out_path.exists() or out_path == file_path.resolve():
+            out_path = (output_dir / f"{base_stem}_{counter}{out_ext}").resolve()
+            counter += 1
+
+        if kind == "vector":
+            import geopandas as gpd
+
+            gdf = gpd.read_file(str(file_path), layer=layer_name) if layer_name else gpd.read_file(str(file_path))
+            if gdf.crs is None:
+                raise ValueError("源矢量图层缺少 CRS 定义，无法执行重投影。")
+            src_crs_str = str(gdf.crs)
+            reproj = gdf.to_crs(dst_crs)
+            driver = "GeoJSON" if out_ext == ".geojson" else "GPKG"
+            reproj.to_file(str(out_path), driver=driver)
+        else:
+            import rasterio
+            from rasterio.warp import Resampling, calculate_default_transform, reproject
+
+            with rasterio.open(str(file_path)) as src:
+                if src.crs is None:
+                    raise ValueError("源栅格图层缺少 CRS 定义，无法执行重投影。")
+                src_crs_str = str(src.crs)
+                transform, width, height = calculate_default_transform(
+                    src.crs, dst_crs.to_wkt(), src.width, src.height, *src.bounds
+                )
+                kwargs = src.meta.copy()
+                kwargs.update({
+                    "driver": "GTiff",
+                    "crs": dst_crs.to_wkt(),
+                    "transform": transform,
+                    "width": width,
+                    "height": height,
+                })
+                is_int = np.issubdtype(np.dtype(src.dtypes[0]), np.integer)
+                resampling = Resampling.nearest if is_int else Resampling.bilinear
+                with rasterio.open(str(out_path), "w", **kwargs) as dst:
+                    for b_idx in range(1, src.count + 1):
+                        reproject(
+                            source=rasterio.band(src, b_idx),
+                            destination=rasterio.band(dst, b_idx),
+                            src_transform=src.transform,
+                            src_crs=src.crs,
+                            dst_transform=transform,
+                            dst_crs=dst_crs.to_wkt(),
+                            resampling=resampling,
+                        )
+
+        return {
+            "ok": True,
+            "source_path": str(file_path),
+            "output_path": str(out_path),
+            "kind": kind,
+            "source_crs": src_crs_str,
+            "target_crs": validated["resolved_crs"],
+            "target_crs_name": validated["name"],
+        }
+
+    def preview_crs_projection(
+        self,
+        raw_crs: str,
+        *,
+        study_bbox_wgs84: list[float] | None = None,
+    ) -> dict[str, Any]:
+        """Project simplified graticules, continent/China outline, and optional study bbox into a 240x150 SVG space."""
+        from collections import OrderedDict
+        from pyproj import CRS, Transformer
+
+        # Cache on service instance (max 128 entries)
+        cache: OrderedDict[tuple[str, tuple[float, ...] | None], dict[str, Any]] = getattr(
+            self, "_crs_preview_cache", None
+        )
+        if cache is None:
+            cache = OrderedDict()
+            self._crs_preview_cache = cache
+
+        bbox_key: tuple[float, ...] | None = None
+        lon_c: float | None = None
+        lat_c: float | None = None
+        if isinstance(study_bbox_wgs84, (list, tuple)) and len(study_bbox_wgs84) == 4:
+            try:
+                w, s, e, n = [float(x) for x in study_bbox_wgs84]
+                if all(math.isfinite(x) for x in (w, s, e, n)) and w < e and s < n:
+                    bbox_key = (round(w, 2), round(s, 2), round(e, 2), round(n, 2))
+                    lon_c = 0.5 * (w + e)
+                    lat_c = 0.5 * (s + n)
+            except Exception:
+                bbox_key = None
+
+        cleaned = (raw_crs or "").strip()
+        cache_key = (cleaned.lower(), bbox_key)
+        if cache_key in cache:
+            cache.move_to_end(cache_key)
+            return cache[cache_key]
+
+        validated = self.validate_crs(cleaned, lon=lon_c, lat=lat_c)
+        resolved = validated["resolved_crs"]
+        if resolved == "auto_utm":
+            # Default preview to UTM 48N (China center ~105E, 32N) when no study bbox
+            resolved = "EPSG:32648"
+        dst_crs = CRS.from_user_input(resolved)
+        proj4_lower = (dst_crs.to_proj4() or "").lower()
+        name_lower = (dst_crs.name or "").lower()
+
+        # Determine distortion hint
+        if dst_crs.is_geographic:
+            distortion_hint = "地理经纬度 · 面积有畸变"
+        elif any(k in proj4_lower or k in name_lower for k in ("+proj=aea", "+proj=laea", "+proj=eqearth", "+proj=moll", "albers", "equal area", "equal earth", "mollweide")):
+            distortion_hint = "等积 · 面积准确"
+        elif any(k in proj4_lower or k in name_lower for k in ("+proj=lcc", "+proj=merc", "+proj=stere", "lambert conformal", "mercator", "stereographic")):
+            distortion_hint = "正形 · 形状准确"
+        elif "+proj=utm" in proj4_lower or "+proj=tmerc" in proj4_lower or "gauss-kruger" in name_lower:
+            distortion_hint = "局部高精度 · 适合小区域量算"
+        elif "+proj=aeqd" in proj4_lower:
+            distortion_hint = "等距方位 · 中心距离准确"
+        elif any(k in proj4_lower or k in name_lower for k in ("+proj=robin", "+proj=wintri", "robinson", "winkel")):
+            distortion_hint = "折中均衡 · 适合世界专题图"
+        else:
+            distortion_hint = "自定义投影 · 请核对量算要求"
+
+        # Determine scope: polar / global / regional
+        is_north_polar = "3413" in resolved or ("lat_0=90" in proj4_lower)
+        is_south_polar = "3031" in resolved or ("lat_0=-90" in proj4_lower)
+        is_china_regional = any(k in resolved.lower() for k in ("4534", "4537", "4540", "4544", "4547", "4548", "4549", "4551", "4496", "4498", "4500")) or (
+            any(k in proj4_lower for k in ("+proj=aea", "+proj=lcc")) and ("lon_0=105" in proj4_lower or "lon_0=90" in proj4_lower)
+        )
+        is_utm = "+proj=utm" in proj4_lower or resolved.startswith("EPSG:326") or resolved.startswith("EPSG:327")
+
+        # Build graticules in WGS84 lon/lat
+        graticule_lines: list[list[tuple[float, float]]] = []
+        if is_north_polar:
+            lon_min, lon_max, lat_min, lat_max, step = -180, 180, 45, 90, 30
+            lat_vals = [45, 60, 75]
+            lon_vals = list(range(-180, 180, 30))
+        elif is_south_polar:
+            lon_min, lon_max, lat_min, lat_max, step = -180, 180, -90, -45, 30
+            lat_vals = [-45, -60, -75]
+            lon_vals = list(range(-180, 180, 30))
+        elif is_china_regional:
+            lon_min, lon_max, lat_min, lat_max, step = 70, 138, 15, 55, 10
+            if bbox_key is not None:
+                bw, bs, be, bn = bbox_key
+                lon_min = max(-180.0, min(lon_min, bw - 3.0))
+                lon_max = min(180.0, max(lon_max, be + 3.0))
+                lat_min = max(-85.0, min(lat_min, bs - 3.0))
+                lat_max = min(85.0, max(lat_max, bn + 3.0))
+            lat_vals = [round(lat_min + i * (lat_max - lat_min) / 4.0, 2) for i in range(5)]
+            lon_vals = [round(lon_min + i * (lon_max - lon_min) / 6.0, 2) for i in range(7)]
+        elif is_utm and bbox_key is not None:
+            bw, bs, be, bn = bbox_key
+            pad_x = max(2.0, (be - bw) * 0.6)
+            pad_y = max(2.0, (bn - bs) * 0.6)
+            lon_min, lon_max = max(-180.0, bw - pad_x), min(180.0, be + pad_x)
+            lat_min, lat_max = max(-80.0, bs - pad_y), min(80.0, bn + pad_y)
+            lat_vals = [round(lat_min + i * (lat_max - lat_min) / 4.0, 2) for i in range(5)]
+            lon_vals = [round(lon_min + i * (lon_max - lon_min) / 4.0, 2) for i in range(5)]
+        else:
+            lon_min, lon_max, lat_min, lat_max, step = -180, 180, -80, 80, 30
+            lat_vals = list(range(-60, 61, 30))
+            lon_vals = list(range(-180, 181, 30))
+
+        for lat in lat_vals:
+            n_pts = 36
+            graticule_lines.append([(lon_min + (lon_max - lon_min) * i / n_pts, lat) for i in range(n_pts + 1)])
+        for lon in lon_vals:
+            n_pts = 24
+            graticule_lines.append([(lon, lat_min + (lat_max - lat_min) * i / n_pts) for i in range(n_pts + 1)])
+
+        # Compact built-in simplified continent & China outline polylines (zero network)
+        world_outlines: list[list[tuple[float, float]]] = [
+            # Eurasia
+            [(-9, 37), (-8, 43), (2, 51), (10, 56), (20, 60), (32, 70), (60, 70), (95, 74), (135, 72), (170, 65),
+             (160, 55), (140, 52), (135, 42), (122, 31), (110, 20), (103, 2), (98, 16), (80, 8), (68, 24), (56, 26),
+             (48, 30), (35, 32), (26, 40), (14, 42), (3, 43), (-9, 37)],
+            # Africa
+            [(-17, 15), (-10, 31), (10, 37), (32, 31), (42, 12), (51, 11), (40, -10), (33, -26), (18, -34),
+             (12, -16), (8, 4), (-8, 5), (-17, 15)],
+            # North America
+            [(-166, 65), (-140, 70), (-95, 70), (-78, 62), (-55, 52), (-70, 42), (-81, 25), (-97, 25), (-90, 15),
+             (-79, 9), (-86, 12), (-105, 20), (-118, 34), (-125, 49), (-140, 60), (-166, 65)],
+            # South America
+            [(-78, 9), (-62, 10), (-50, 1), (-35, -6), (-41, -22), (-54, -35), (-67, -54), (-74, -46), (-71, -18),
+             (-81, -4), (-78, 9)],
+            # Australia
+            [(114, -22), (128, -14), (142, -11), (153, -26), (149, -37), (135, -35), (115, -34), (114, -22)],
+            # Greenland
+            [(-52, 60), (-42, 60), (-18, 70), (-22, 82), (-60, 82), (-72, 76), (-52, 60)],
+            # Antarctica
+            [(-180, -72), (-120, -74), (-60, -64), (0, -71), (60, -68), (120, -67), (180, -72)],
+        ]
+        china_outline: list[tuple[float, float]] = [
+            (74, 39), (80, 44), (87, 49), (96, 43), (110, 45), (120, 52), (134, 48), (131, 42), (124, 40),
+            (122, 37), (122, 31), (120, 25), (114, 22), (108, 21), (101, 22), (97, 28), (89, 28), (80, 32), (74, 39)
+        ]
+
+        selected_outlines = [china_outline] if is_china_regional else world_outlines + [china_outline]
+
+        # Study box perimeter (densely sampled)
+        study_pts: list[tuple[float, float]] | None = None
+        if bbox_key is not None:
+            bw, bs, be, bn = bbox_key
+            n = 16
+            study_pts = (
+                [(bw + (be - bw) * i / n, bs) for i in range(n)]
+                + [(be, bs + (bn - bs) * i / n) for i in range(n)]
+                + [(be - (be - bw) * i / n, bn) for i in range(n)]
+                + [(bw, bn - (bn - bs) * i / n) for i in range(n)]
+                + [(bw, bs)]
+            )
+
+        transformer = Transformer.from_crs("EPSG:4326", dst_crs, always_xy=True)
+
+        def _proj_line(pts: list[tuple[float, float]]) -> list[list[tuple[float, float]]]:
+            segs: list[list[tuple[float, float]]] = []
+            cur: list[tuple[float, float]] = []
+            for lon, lat in pts:
+                try:
+                    x, y = transformer.transform(lon, lat)
+                    if math.isfinite(x) and math.isfinite(y):
+                        cur.append((float(x), float(y)))
+                    elif len(cur) >= 2:
+                        segs.append(cur)
+                        cur = []
+                except Exception:
+                    if len(cur) >= 2:
+                        segs.append(cur)
+                    cur = []
+            if len(cur) >= 2:
+                segs.append(cur)
+            return segs
+
+        grat_proj = [seg for line in graticule_lines for seg in _proj_line(line)]
+        out_proj = [seg for line in selected_outlines for seg in _proj_line(line)]
+        study_proj = _proj_line(study_pts) if study_pts else []
+
+        # Collect bounds from graticules (and study box if present) so outliers don't flatten view
+        bounds_pts = [p for seg in (grat_proj + study_proj) for p in seg]
+        if not bounds_pts:
+            bounds_pts = [p for seg in out_proj for p in seg]
+        if not bounds_pts:
+            raise ValueError(f"无法将参考几何投影至：{resolved}")
+
+        xs = [p[0] for p in bounds_pts]
+        ys = [p[1] for p in bounds_pts]
+        min_x, max_x = min(xs), max(xs)
+        min_y, max_y = min(ys), max(ys)
+        span_x = max(1e-9, max_x - min_x)
+        span_y = max(1e-9, max_y - min_y)
+
+        W, H, PAD = 240.0, 150.0, 10.0
+        scale = min((W - 2 * PAD) / span_x, (H - 2 * PAD) / span_y)
+        off_x = PAD + ((W - 2 * PAD) - span_x * scale) * 0.5
+        off_y = PAD + ((H - 2 * PAD) - span_y * scale) * 0.5
+
+        def _fmt_seg(seg: list[tuple[float, float]]) -> str:
+            out: list[str] = []
+            for x, y in seg:
+                sx = off_x + (x - min_x) * scale
+                sy = H - (off_y + (y - min_y) * scale)
+                if -20 <= sx <= W + 20 and -20 <= sy <= H + 20:
+                    out.append(f"{sx:.1f},{sy:.1f}")
+            return " ".join(out)
+
+        graticules_svg = [s for s in (_fmt_seg(seg) for seg in grat_proj) if " " in s]
+        outline_svg = [s for s in (_fmt_seg(seg) for seg in out_proj) if " " in s]
+        study_svg = next((s for s in (_fmt_seg(seg) for seg in study_proj) if " " in s), None)
+
+        result = {
+            "ok": True,
+            "resolved_crs": resolved,
+            "name": validated["name"],
+            "width": 240,
+            "height": 150,
+            "graticules": graticules_svg,
+            "outline": outline_svg,
+            "study_box": study_svg,
+            "distortion_hint": distortion_hint,
+        }
+        cache[cache_key] = result
+        while len(cache) > 128:
+            cache.popitem(last=False)
+        return result

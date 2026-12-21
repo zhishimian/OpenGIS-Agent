@@ -25,16 +25,23 @@ export function ChatPanel({ onOpenResult }: { onOpenResult: (figurePath?: string
     busy,
     waiting,
     chatDraft,
+    pendingChatMention,
+    layers,
+    files,
     selectedLayerPaths,
     selectedFids,
     drawnBboxWgs84,
     clickedPointWgs84,
     figureAnnotations,
+    figures,
+    inheritLayoutSpec,
+    setInheritLayoutSpec,
     sendMessage,
     replyCheckpoint,
     stopRun,
     cancelCheckpoint,
     toggleLayerSelectedForContext,
+    clearPendingChatMention,
     setSelectedFids,
     setDrawnAoi,
     setClickedPoint,
@@ -48,7 +55,10 @@ export function ChatPanel({ onOpenResult }: { onOpenResult: (figurePath?: string
   const [input, setInput] = useState("");
   const [planOpen, setPlanOpen] = useState(true);
   const [customReply, setCustomReply] = useState("");
+  const [mentionState, setMentionState] = useState<{ start: number; end: number; query: string } | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     if (chatDraft) {
@@ -56,6 +66,72 @@ export function ChatPanel({ onOpenResult }: { onOpenResult: (figurePath?: string
       setChatDraft("");
     }
   }, [chatDraft, setChatDraft]);
+
+  useEffect(() => {
+    if (!pendingChatMention) return;
+    const token = pendingChatMention.text;
+    const el = textareaRef.current;
+    setInput((prev) => {
+      const start = el && typeof el.selectionStart === "number" ? el.selectionStart : prev.length;
+      const end = el && typeof el.selectionEnd === "number" ? el.selectionEnd : prev.length;
+      const before = prev.slice(0, start);
+      const after = prev.slice(end);
+      const lead = before.length > 0 && !/\s$/.test(before) ? " " : "";
+      const trail = after.length > 0 && !/^\s/.test(after) ? " " : " ";
+      const inserted = `${lead}${token}${trail}`;
+      const nextPos = start + inserted.length;
+      requestAnimationFrame(() => {
+        if (textareaRef.current) {
+          textareaRef.current.focus();
+          textareaRef.current.setSelectionRange(nextPos, nextPos);
+        }
+      });
+      return `${before}${inserted}${after}`;
+    });
+    clearPendingChatMention();
+  }, [pendingChatMention, clearPendingChatMention]);
+
+  const mentionCandidates = (() => {
+    const seen = new Set<string>();
+    const list: Array<{ path: string; name: string; kind: string }> = [];
+    for (const l of layers) {
+      if (!seen.has(l.path)) {
+        seen.add(l.path);
+        list.push({ path: l.path, name: l.name, kind: l.kind });
+      }
+    }
+    for (const f of files || []) {
+      const p = f.path;
+      if (p && !seen.has(p)) {
+        seen.add(p);
+        list.push({ path: p, name: f.name || p.split(/[\\/]/).pop() || p, kind: f.kind || "file" });
+      }
+    }
+    if (!mentionState) return [];
+    const q = mentionState.query.trim().toLowerCase();
+    return (q ? list.filter((x) => x.name.toLowerCase().includes(q) || x.path.toLowerCase().includes(q)) : list).slice(0, 8);
+  })();
+
+  const applyMentionCandidate = (cand: { path: string; name: string }) => {
+    if (!mentionState) return;
+    const before = input.slice(0, mentionState.start);
+    const after = input.slice(mentionState.end);
+    const token = `@${cand.name} `;
+    const next = `${before}${token}${after}`;
+    const pos = before.length + token.length;
+    setInput(next);
+    setMentionState(null);
+    setMentionIndex(0);
+    if (!selectedLayerPaths.includes(cand.path)) {
+      toggleLayerSelectedForContext(cand.path);
+    }
+    requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+        textareaRef.current.setSelectionRange(pos, pos);
+      }
+    });
+  };
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -292,8 +368,23 @@ export function ChatPanel({ onOpenResult }: { onOpenResult: (figurePath?: string
         drawnBboxWgs84 ||
         selectedFids.length > 0 ||
         clickedPointWgs84 ||
-        figureAnnotations.length > 0) && (
+        figureAnnotations.length > 0 ||
+        figures.some((f) => f.layout_spec_path)) && (
           <div className="px-3 py-1.5 bg-slate-50 border-t border-slate-200 flex flex-wrap gap-1.5 shrink-0">
+            {figures.some((f) => f.layout_spec_path) && (
+              <button
+                type="button"
+                aria-pressed={inheritLayoutSpec}
+                onClick={() => setInheritLayoutSpec(!inheritLayoutSpec)}
+                className={`inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full border cursor-pointer ${
+                  inheritLayoutSpec
+                    ? "bg-[#eaf5f3] border-[#0f766e] text-[#0f766e] font-medium"
+                    : "bg-white border-slate-200 text-slate-600 hover:bg-slate-100"
+                }`}
+              >
+                沿用上一版版面设计
+              </button>
+            )}
             {selectedLayerPaths.map((p) => (
               <span key={p} className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-sky-100 text-sky-800">
                 <Layers className="w-3 h-3" />
@@ -352,18 +443,81 @@ export function ChatPanel({ onOpenResult }: { onOpenResult: (figurePath?: string
           </button>
         </div>
       )}
-      <div className="px-4 py-3 border-t border-[#dfded8] bg-[#fbfbfa] space-y-2.5 shrink-0">
+      <div className="relative px-4 py-3 border-t border-[#dfded8] bg-[#fbfbfa] space-y-2.5 shrink-0">
+        {mentionState && mentionCandidates.length > 0 && (
+          <div
+            role="listbox"
+            aria-label="引用图层或文件"
+            className="absolute bottom-full left-4 right-4 mb-1 z-30 max-h-48 overflow-y-auto rounded-md border border-[#d8e0dc] bg-white shadow-lg p-1 text-xs"
+          >
+            {mentionCandidates.map((cand, idx) => (
+              <button
+                key={cand.path}
+                type="button"
+                role="option"
+                aria-selected={idx === mentionIndex}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  applyMentionCandidate(cand);
+                }}
+                className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded text-left cursor-pointer ${
+                  idx === mentionIndex ? "bg-[#eaf5f3] text-[#0f766e]" : "hover:bg-[#f4f7f6] text-[#172126]"
+                }`}
+              >
+                <span className="truncate font-medium">@{cand.name}</span>
+                <span className="text-[10px] text-[#6c7b82] shrink-0">{cand.kind}</span>
+              </button>
+            ))}
+          </div>
+        )}
         <textarea
+          ref={textareaRef}
           rows={2}
           value={input}
-          onChange={(e) => setInput(e.target.value)}
+          onChange={(e) => {
+            const val = e.target.value;
+            const pos = e.target.selectionStart ?? val.length;
+            setInput(val);
+            const before = val.slice(0, pos);
+            const match = before.match(/(?:^|\s)@([^\s@]*)$/);
+            if (match) {
+              const query = match[1] ?? "";
+              setMentionState({ start: pos - query.length - 1, end: pos, query });
+              setMentionIndex(0);
+            } else {
+              setMentionState(null);
+            }
+          }}
           onKeyDown={(e) => {
+            if (mentionState && mentionCandidates.length > 0) {
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                setMentionIndex((i) => (i + 1) % mentionCandidates.length);
+                return;
+              }
+              if (e.key === "ArrowUp") {
+                e.preventDefault();
+                setMentionIndex((i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length);
+                return;
+              }
+              if (e.key === "Enter" || e.key === "Tab") {
+                e.preventDefault();
+                const pick = mentionCandidates[mentionIndex] ?? mentionCandidates[0];
+                if (pick) applyMentionCandidate(pick);
+                return;
+              }
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setMentionState(null);
+                return;
+              }
+            }
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
               void handleSend();
             }
           }}
-          placeholder={waiting ? "输入补充指令…" : "描述空间分析或制图要求…"}
+          placeholder={waiting ? "输入补充指令…（输入 @ 引用图层）" : "描述空间分析或制图要求…（输入 @ 引用图层）"}
           aria-label="任务描述"
           className="w-full resize-none border border-[#dfded8] rounded bg-white px-3 py-2.5 text-[13px] text-[#181817] placeholder:text-[#86847c] focus:outline-none focus:border-[#181817]"
         />

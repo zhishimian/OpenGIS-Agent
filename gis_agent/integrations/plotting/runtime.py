@@ -1206,7 +1206,7 @@ def _infer_map_panels(figure: Figure) -> tuple[MapPanel, ...]:
         if not ax.get_visible() or not ax.has_data():
             continue
         gid = ax.get_gid()
-        if gid in skip_gids:
+        if gid in skip_gids or ax.get_label() == "<colorbar>" or getattr(ax, "_colorbar", None) is not None:
             continue
         if any(type(c).__name__ == "BarContainer" for c in getattr(ax, "containers", [])):
             continue
@@ -1276,8 +1276,8 @@ def export_figure(
     figure: Figure, output_dir: str | Path, *, formats: tuple[str, ...] = ("png",),
     dpi: int = 300, inputs: tuple[str | Path, ...] = (), map_panels: tuple[MapPanel, ...] = (),
 ) -> dict[str, Any]:
-    if not formats or set(formats) - {"png", "svg", "pdf"}:
-        raise ValueError("formats仅支持非空的png、svg、pdf集合。")
+    if not formats or set(formats) - {"png", "svg", "pdf", "tiff"}:
+        raise ValueError("formats仅支持非空的png、svg、pdf、tiff集合。")
     if not math.isfinite(dpi) or dpi <= 0:
         raise ValueError("dpi必须为正数。")
     width, height = map(float, figure.get_size_inches())
@@ -1290,14 +1290,36 @@ def export_figure(
             raise ValueError(f"地图面板需要属于当前Figure，含实际图元并声明显示CRS：{panel.name}")
         if any(not math.isfinite(value) for value in (*panel.axes.get_xlim(), *panel.axes.get_ylim())):
             raise ValueError(f"地图范围存在非有限数值：{panel.name}")
+    from gis_agent.integrations.plotting.layout_spec import (
+        LAYOUT_SPEC_FILENAME,
+        apply_layout_overrides_to_figure,
+        extract_layout_spec_from_figure,
+        load_active_layout_spec,
+        save_layout_spec,
+    )
+
+    active_layout_spec = load_active_layout_spec()
+    if active_layout_spec is not None:
+        spec_dpi = (active_layout_spec.get("canvas") or {}).get("dpi")
+        if isinstance(spec_dpi, (int, float)) and not isinstance(spec_dpi, bool) and spec_dpi > 0:
+            dpi = int(round(float(spec_dpi)))
+        env_fmts = os.environ.get("OPENGIS_LAYOUT_FORMATS", "").strip()
+        if env_fmts:
+            parsed_fmts = tuple(
+                dict.fromkeys(f.strip().lower() for f in env_fmts.split(",") if f.strip().lower() in {"png", "svg", "pdf", "tiff"})
+            )
+            if parsed_fmts:
+                formats = parsed_fmts
+        apply_layout_overrides_to_figure(figure, active_layout_spec, map_panels=map_panels)
     fonts = sorted({Path(font_manager.findfont(text.get_fontproperties()))
                     for text in figure.findobj(Text) if text.get_visible() and text.get_text()})
     measured = perf_counter()
     sources = _fingerprints([Path(path) for path in inputs])
     timings = {'input_fingerprint_ms': (perf_counter() - measured) * 1000}
     output_dir = Path(output_dir).expanduser().resolve()
+    layout_spec_path = output_dir / LAYOUT_SPEC_FILENAME
     targets = [output_dir / f"map.{format}" for format in dict.fromkeys(formats)]
-    targets += [output_dir / "preview.png", output_dir / "manifest.json"]
+    targets += [output_dir / "preview.png", output_dir / "manifest.json", layout_spec_path]
     if any(Path(item["path"]) in targets for item in sources):
         raise ValueError("导出路径与输入文件重合。")
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -1314,7 +1336,10 @@ def export_figure(
         measured = perf_counter()
         for format in dict.fromkeys(formats):
             path = output_dir / f"map.{format}"
-            figure.savefig(path, format=format, dpi=dpi, bbox_inches=None)
+            if format == "tiff":
+                figure.savefig(path, format="tiff", dpi=dpi, bbox_inches=None, pil_kwargs={"compression": "tiff_lzw"})
+            else:
+                figure.savefig(path, format=format, dpi=dpi, bbox_inches=None)
             files[format] = str(path)
         timings['save_ms'] = (perf_counter() - measured) * 1000
         measured = perf_counter()
@@ -1342,8 +1367,19 @@ def export_figure(
     for name in ("matplotlib", "geopandas", "rasterio", "pandas", "numpy", "shapely", "pyproj", "pyogrio"):
         spec = importlib.util.find_spec(name)
         environment["libraries"][name] = {"version": importlib.metadata.version(name), "path": spec.origin if spec else None}
+    layout_spec_data = extract_layout_spec_from_figure(
+        figure,
+        dpi=dpi,
+        inputs=inputs,
+        map_panels=map_panels,
+        output_dir=output_dir,
+        script_path=((active_layout_spec or {}).get("source") or {}).get("script_path"),
+        existing_spec=active_layout_spec,
+    )
+    save_layout_spec(layout_spec_data, layout_spec_path)
     manifest = output_dir / "manifest.json"
     result = {"version": 2, "ok": True, "files": files, "preview": str(preview), "manifest": str(manifest),
+              "layout_spec": str(layout_spec_path),
               "artifacts": list(files.values()), "figure": {"width_mm": width * 25.4, "height_mm": height * 25.4, "dpi": dpi},
               "map_panels": [{key: value for key, value in panel.items() if key != "artists"} for panel in panels],
               "layout_diagnostics": layout_diagnostics,

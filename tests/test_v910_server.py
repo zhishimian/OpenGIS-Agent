@@ -380,7 +380,15 @@ def test_studio_preferences_persist_and_reach_turn_context(tmp_path: Path) -> No
     app = create_app(workspace, manager, SpatialService(), figures, token="test")
     prefs = dict(north_style="line_arrow", scale_style="double_box", label_language="英文",
                  execution_policy="plan_first", basemap="offline")
-    saved_prefs = {**prefs, "carto_api_key": "", "tianditu_token": "", "basemap_labels": True, "hillshade_overlay": False}
+    saved_prefs = {
+        **prefs,
+        "carto_api_key": "",
+        "tianditu_token": "",
+        "basemap_labels": True,
+        "hillshade_overlay": False,
+        "show_title": True,
+        "show_graticule": True,
+    }
     with TestClient(app, headers={"X-OpenGIS-Token": "test"}) as client:
         assert workspace.preferences() is None
         assert client.put("/api/settings/preferences", json=prefs).json() == saved_prefs
@@ -391,7 +399,9 @@ def test_studio_preferences_persist_and_reach_turn_context(tmp_path: Path) -> No
         context = manager._build_workspace_context({"execution_policy": "auto"}, tmp_path)
         assert context.execution_policy == "auto"
         assert context.to_dict()["cartography_preferences"] == {
-            key: prefs[key] for key in ("north_style", "scale_style", "label_language")
+            **{key: prefs[key] for key in ("north_style", "scale_style", "label_language")},
+            "show_title": True,
+            "show_graticule": True,
         }
         assert manager._build_workspace_context(None, tmp_path).execution_policy == "plan_first"
 

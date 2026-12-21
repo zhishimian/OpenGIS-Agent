@@ -69,6 +69,11 @@ class CreateSessionReq(BaseModel):
     session_id: str | None = None
 
 
+class SaveSessionLayersReq(BaseModel):
+    layers: list[dict[str, Any]] = Field(default_factory=list)
+    active_crs: str | None = None
+
+
 class SendMessageReq(BaseModel):
     text: str
     workspace_context: dict[str, Any] | None = None
@@ -92,6 +97,43 @@ class IdentifyReq(BaseModel):
 class RevealReq(BaseModel):
     path: str
     action: str = "reveal"
+
+
+class CrsValidateReq(BaseModel):
+    crs: str
+    lon: float | None = None
+    lat: float | None = None
+
+
+class CrsPreviewReq(BaseModel):
+    crs: str
+    study_bbox_wgs84: list[float] | None = None
+
+
+class ReprojectReq(BaseModel):
+    path: str
+    target_crs: str
+    session_id: str | None = None
+
+
+class LayoutRenderReq(BaseModel):
+    figure_dir: str | None = None
+    layout_path: str | None = None
+    layout_spec: dict[str, Any]
+    formats: list[str] | None = None
+    timeout_sec: int = 120
+
+
+class LayoutSaveReq(BaseModel):
+    name: str | None = None
+    figure_dir: str | None = None
+    layout_path: str | None = None
+    layout_spec: dict[str, Any] | None = None
+    save_path: str | None = None
+
+
+class LayoutOpenReq(BaseModel):
+    path: str
 
 
 def _is_pid_alive(pid: int) -> bool:
@@ -277,6 +319,10 @@ def create_app(
     def get_session(session_id: str) -> dict[str, Any]:
         return _guard_http(lambda: manager.get_session_detail(session_id))
 
+    @app.put("/api/sessions/{session_id}/layers")
+    def put_session_layers(session_id: str, req: SaveSessionLayersReq) -> dict[str, Any]:
+        return _guard_http(lambda: manager.save_session_layers(session_id, req.layers, active_crs=req.active_crs))
+
     @app.get("/api/sessions/{session_id}/events")
     async def session_events(session_id: str, request: Request):
         import asyncio
@@ -401,6 +447,8 @@ def create_app(
         colormap: str = "viridis",
         p_low: float = 2.0,
         p_high: float = 98.0,
+        classify_method: str | None = None,
+        num_classes: int | None = None,
     ):
         def run():
             uri = _auth_uri(path)
@@ -411,7 +459,16 @@ def create_app(
                     raise ValueError("bbox 必须为 4 个逗号分隔数值。")
                 parsed_bbox = (parts[0], parts[1], parts[2], parts[3])
             return spatial.get_raster_preview(
-                uri, bbox=parsed_bbox, width=width, height=height, band=band, colormap=colormap, p_low=p_low, p_high=p_high
+                uri,
+                bbox=parsed_bbox,
+                width=width,
+                height=height,
+                band=band,
+                colormap=colormap,
+                p_low=p_low,
+                p_high=p_high,
+                classify_method=classify_method,
+                num_classes=num_classes,
             )
 
         data = _guard_http(run)
@@ -454,6 +511,8 @@ def create_app(
         order: str = "asc",
         query: str | None = None,
         stats_field: str | None = None,
+        classify_method: str | None = None,
+        num_classes: int | None = None,
     ) -> dict[str, Any]:
         return _guard_http(
             lambda: spatial.get_attributes(
@@ -464,8 +523,33 @@ def create_app(
                 order=order,
                 query=query,
                 stats_field=stats_field,
+                classify_method=classify_method,
+                num_classes=num_classes,
             )
         )
+
+    @app.post("/api/spatial/crs/validate")
+    def spatial_validate_crs(req: CrsValidateReq) -> dict[str, Any]:
+        return _guard_http(lambda: spatial.validate_crs(req.crs, lon=req.lon, lat=req.lat))
+
+    @app.post("/api/spatial/crs/preview")
+    def spatial_preview_crs(req: CrsPreviewReq) -> dict[str, Any]:
+        return _guard_http(
+            lambda: spatial.preview_crs_projection(
+                req.crs,
+                study_bbox_wgs84=req.study_bbox_wgs84,
+            )
+        )
+
+    @app.post("/api/spatial/reproject")
+    def spatial_reproject(req: ReprojectReq) -> dict[str, Any]:
+        def run():
+            uri = _auth_uri(req.path)
+            cfg = workspace.load_config()
+            out_dir = (cfg.output_root / req.session_id) if req.session_id else (cfg.output_root / "reprojected")
+            return spatial.reproject_layer(uri, target_crs=req.target_crs, output_dir=out_dir)
+
+        return _guard_http(run)
 
     @app.get("/api/figures/file")
     def read_figure_file(path: str):
@@ -482,11 +566,69 @@ def create_app(
         target = _guard_http(lambda: workspace.authorize_path(path))
         return {"path": str(target), "layers": list_svg_layers(target)}
 
+    @app.get("/api/figures/layout")
+    def get_figure_layout(figure_dir: str | None = None, path: str | None = None) -> dict[str, Any]:
+        def run():
+            if not figure_dir and not path:
+                raise ValueError("必须提供 figure_dir 或 path 参数。")
+            auth_dir = workspace.authorize_path(figure_dir) if figure_dir else None
+            auth_path = workspace.authorize_path(path) if path else None
+            return figures.get_layout(figure_dir=auth_dir, path=auth_path)
+
+        return _guard_http(run)
+
+    @app.post("/api/figures/layout/render")
+    def render_figure_layout(req: LayoutRenderReq) -> dict[str, Any]:
+        def run():
+            if not req.figure_dir and not req.layout_path:
+                raise ValueError("必须提供 figure_dir 或 layout_path。")
+            auth_dir = workspace.authorize_path(req.figure_dir) if req.figure_dir else None
+            auth_layout = workspace.authorize_path(req.layout_path) if req.layout_path else None
+            return figures.rerender_layout(
+                figure_dir=auth_dir,
+                layout_path=auth_layout,
+                layout_spec=req.layout_spec,
+                formats=req.formats,
+                timeout_sec=req.timeout_sec,
+                authorize_path=workspace.authorize_path,
+            )
+
+        return _guard_http(run)
+
     @app.get("/api/figures/{session_id}")
     def list_session_figures(session_id: str) -> dict[str, Any]:
         cfg = workspace.load_config()
         output_dir = cfg.output_root / session_id
         return {"session_id": session_id, "figures": figures.list_figures(output_dir)}
+
+    @app.post("/api/layouts/save")
+    def save_layout(req: LayoutSaveReq) -> dict[str, Any]:
+        def run():
+            auth_dir = workspace.authorize_path(req.figure_dir) if req.figure_dir else None
+            auth_layout = workspace.authorize_path(req.layout_path) if req.layout_path else None
+            auth_save = workspace.authorize_path(req.save_path) if req.save_path else None
+            return figures.save_layout_project(
+                project_dir=workspace.project_dir,
+                name=req.name,
+                figure_dir=auth_dir,
+                layout_path=auth_layout,
+                layout_spec=req.layout_spec,
+                save_path=auth_save,
+            )
+
+        return _guard_http(run)
+
+    @app.get("/api/layouts")
+    def list_layouts() -> dict[str, Any]:
+        return _guard_http(lambda: {"layouts": figures.list_saved_layouts(workspace.project_dir)})
+
+    @app.post("/api/layouts/open")
+    def open_layout(req: LayoutOpenReq) -> dict[str, Any]:
+        def run():
+            auth_path = workspace.authorize_path(req.path)
+            return figures.open_layout_project(auth_path)
+
+        return _guard_http(run)
 
     @app.get("/api/executions/{session_id}")
     def list_executions(session_id: str, execution_id: str | None = None, section: str = "summary", cursor: int = 0) -> dict[str, Any]:

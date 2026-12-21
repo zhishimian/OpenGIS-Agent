@@ -7,6 +7,13 @@ import {
   normalizeLayerPath,
   sortLayersByCartography,
 } from "../utils/layerOrder";
+import { getDiscreteColors, getSteppedColors, isDiscreteColormap } from "../utils/rasterPalettes";
+import {
+  formatCrsShortLabel,
+  loadCustomCrsPresets,
+  saveCustomCrsPresets,
+  type CrsPreset,
+} from "../utils/crsPresets";
 import type {
   BasemapKind,
   BasemapConfig,
@@ -18,15 +25,21 @@ import type {
   FigureItem,
   HighlightedFeature,
   IdentifyResult,
+  LayerColormapPreference,
   LayerItem,
   LayerRole,
+  LayerStylePreference,
   MapToolMode,
   PendingContainer,
   PlanSnapshot,
+  RasterClassifyMethod,
   RightPaneTab,
+  SessionLayerRecord,
   SessionSummary,
   ToolActivity,
   UsageStats,
+  VectorClassifyMethod,
+  VectorStyleMode,
   WorkspaceFileItem,
   WorkspaceTab,
 } from "../types/studio";
@@ -69,11 +82,16 @@ interface StudioState {
   leftPaneOpen: boolean;
   pickerOpen: boolean;
   chatDraft: string;
+  pendingChatMention: { text: string; path: string; nonce: number } | null;
   mapTool: MapToolMode;
   basemap: BasemapKind;
   basemapLabels: boolean;
   hillshadeOverlay: boolean;
   terrainEnabled: boolean;
+  globeEnabled: boolean;
+  activeCrs: string;
+  activeCrsLabel: string;
+  customCrsPresets: CrsPreset[];
   basemapConfig: BasemapConfig;
   fitBoundsSeq: number;
   fitBoundsTarget: [number, number, number, number] | null;
@@ -84,6 +102,7 @@ interface StudioState {
   drawnGeometryGeojson: Record<string, any> | null;
   clickedPointWgs84: [number, number] | null;
   figureAnnotations: FigureAnnotation[];
+  inheritLayoutSpec: boolean;
   executionPolicy: ExecutionPolicy;
   usage: UsageStats;
   attrLayerPath: string | null;
@@ -101,7 +120,34 @@ interface StudioState {
   addLayerByPath: (
     filePath: string,
     kindHint?: "vector" | "raster",
-    opts?: { role?: LayerRole; sourceTool?: string; skipAutoFit?: boolean; silentTableSkip?: boolean }
+    opts?: {
+      role?: LayerRole;
+      sourceTool?: string;
+      skipAutoFit?: boolean;
+      silentTableSkip?: boolean;
+      skipPersist?: boolean;
+      initialStyle?: Partial<
+        Pick<
+          LayerItem,
+          | "visible"
+          | "opacity"
+          | "color"
+          | "band"
+          | "colormap"
+          | "classifyMethod"
+          | "numClasses"
+          | "styleField"
+          | "vectorStyleMode"
+          | "vectorClassifyMethod"
+          | "vectorNumClasses"
+          | "vectorCategories"
+          | "vectorRange"
+          | "vectorColormap"
+          | "useStyleForExport"
+          | "useColormapForExport"
+        >
+      >;
+    }
   ) => Promise<void>;
   toggleLayerVisible: (id: string) => void;
   toggleLayerSolo: (id: string) => void;
@@ -125,9 +171,28 @@ interface StudioState {
   clearHighlight: () => void;
   setPendingContainer: (pending: PendingContainer | null) => void;
   styleVectorLayerByField: (id: string, field: string | null) => Promise<void>;
+  updateVectorStyle: (
+    id: string,
+    patch: {
+      mode?: VectorStyleMode;
+      field?: string | null;
+      classifyMethod?: VectorClassifyMethod;
+      numClasses?: number;
+      colormap?: string;
+    }
+  ) => Promise<void>;
+  setVectorColormap: (id: string, colormap: string) => void;
+  setLayerUseStyleForExport: (id: string, enabled: boolean) => void;
   setLayerColor: (id: string, color: string) => void;
   setVectorPalette: (id: string, palette: string[]) => void;
-  updateRasterStyle: (id: string, band: number, colormap: string) => void;
+  updateRasterStyle: (
+    id: string,
+    band: number,
+    colormap: string,
+    classifyMethod?: RasterClassifyMethod,
+    numClasses?: number
+  ) => void;
+  setLayerUseColormapForExport: (id: string, enabled: boolean) => void;
   toggleLayerSelectedForContext: (path: string) => void;
   setActiveLayerId: (id: string | null) => void;
   setActiveTab: (tab: WorkspaceTab) => void;
@@ -136,9 +201,16 @@ interface StudioState {
   setLeftPaneOpen: (open: boolean) => void;
   setPickerOpen: (open: boolean) => void;
   setChatDraft: (text: string) => void;
+  insertLayerMentionToChat: (path: string, name?: string) => void;
+  clearPendingChatMention: () => void;
   setMapTool: (tool: MapToolMode) => void;
   setBasemap: (bm: BasemapKind) => void;
   setTerrainEnabled: (enabled: boolean) => void;
+  setGlobeEnabled: (enabled: boolean) => void;
+  setActiveCrs: (crs: string, label?: string) => void;
+  addCustomCrsPreset: (item: { label: string; value: string }) => CrsPreset;
+  removeCustomCrsPreset: (id: string) => void;
+  reprojectLayerToFile: (path: string, targetCrs: string) => Promise<void>;
   setBasemapLabels: (visible: boolean) => Promise<void>;
   setHillshadeOverlay: (visible: boolean) => Promise<void>;
   setIdentifyPopup: (popup: IdentifyResult | null) => void;
@@ -147,6 +219,7 @@ interface StudioState {
   setClickedPoint: (pt: [number, number] | null) => void;
   addFigureAnnotation: (ann: FigureAnnotation) => void;
   removeFigureAnnotation: (id: string) => void;
+  setInheritLayoutSpec: (inherit: boolean) => void;
   setExecutionPolicy: (policy: ExecutionPolicy) => void;
   setAttrLayerPath: (path: string | null) => void;
   setSelectedExecId: (id: string | null) => void;
@@ -167,6 +240,63 @@ let savedBasemapLabels = true;
 let pendingHillshadeSaves = 0;
 let hillshadeRevision = 0;
 let savedHillshadeOverlay = false;
+let sessionLayersSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let sessionLayersSaveTarget: string | null = null;
+
+function serializeSessionLayers(layers: LayerItem[]): SessionLayerRecord[] {
+  return layers.map((l, idx) => ({
+    path: l.path,
+    kind: l.kind,
+    role: l.role,
+    visible: l.visible,
+    opacity: l.opacity,
+    color: l.color,
+    band: l.band,
+    colormap: l.colormap,
+    classifyMethod: l.classifyMethod,
+    numClasses: l.numClasses,
+    styleField: l.styleField,
+    vectorStyleMode: l.vectorStyleMode,
+    vectorClassifyMethod: l.vectorClassifyMethod,
+    vectorNumClasses: l.vectorNumClasses,
+    vectorCategories: l.vectorCategories,
+    vectorRange: l.vectorRange,
+    vectorColormap: l.vectorColormap,
+    useStyleForExport: Boolean(l.useStyleForExport),
+    order: idx,
+    useColormapForExport: Boolean(l.useColormapForExport),
+  }));
+}
+
+function clearScheduledSessionLayersSave(): void {
+  if (sessionLayersSaveTimer !== null) {
+    clearTimeout(sessionLayersSaveTimer);
+    sessionLayersSaveTimer = null;
+  }
+  sessionLayersSaveTarget = null;
+}
+
+function scheduleSessionLayersSave(
+  sessionId: string,
+  getLayers: () => LayerItem[],
+  getActiveCrs?: () => string
+): void {
+  if (!sessionId) return;
+  if (sessionLayersSaveTimer !== null) {
+    clearTimeout(sessionLayersSaveTimer);
+  }
+  sessionLayersSaveTarget = sessionId;
+  sessionLayersSaveTimer = setTimeout(() => {
+    const sid = sessionId;
+    sessionLayersSaveTimer = null;
+    sessionLayersSaveTarget = null;
+    const payload = serializeSessionLayers(getLayers());
+    const activeCrs = getActiveCrs ? getActiveCrs() : undefined;
+    void api.saveSessionLayers(sid, payload, activeCrs).catch(() => {
+      // Ignore transient save errors to avoid interrupting interactive editing.
+    });
+  }, 300);
+}
 
 export function waitForBasemapLabelsSave(): Promise<void> {
   return basemapLabelsSaveQueue;
@@ -319,11 +449,16 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   leftPaneOpen: true,
   pickerOpen: false,
   chatDraft: "",
+  pendingChatMention: null,
   mapTool: "pan",
   basemap: "offline",
   basemapLabels: true,
   hillshadeOverlay: false,
   terrainEnabled: false,
+  globeEnabled: false,
+  activeCrs: "EPSG:4326",
+  activeCrsLabel: "EPSG:4326",
+  customCrsPresets: loadCustomCrsPresets(),
   basemapConfig: { carto_api_key: "", tianditu_token: "" },
   fitBoundsSeq: 0,
   fitBoundsTarget: null,
@@ -334,6 +469,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   drawnGeometryGeojson: null,
   clickedPointWgs84: null,
   figureAnnotations: [],
+  inheritLayoutSpec: false,
   executionPolicy: "auto",
   usage: { calls: 0, prompt_tokens: 0, cached_tokens: 0, completion_tokens: 0, cache_hit_ratio: 0, estimated_cny: 0 },
   attrLayerPath: null,
@@ -422,7 +558,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   selectSession: async (sessionId: string) => {
     const prevSessionId = get().activeSessionId;
     const isSwitching = Boolean(prevSessionId && prevSessionId !== sessionId);
+    if (isSwitching) {
+      clearScheduledSessionLayersSave();
+    }
     const det = await api.getSessionDetail(sessionId);
+    const hasExplicitOrder = Array.isArray(det.layers) && det.layers.some((l: any) => typeof l.order === "number");
     set({
       selectedExecId: sessionId === prevSessionId ? get().selectedExecId : null,
       activeSessionId: sessionId,
@@ -432,6 +572,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       messages: det.messages || [],
       executions: det.executions || [],
       figures: det.figures || [],
+      activeCrs: typeof det.active_crs === "string" && det.active_crs.trim() ? det.active_crs.trim() : "EPSG:4326",
+      activeCrsLabel: formatCrsShortLabel(
+        typeof det.active_crs === "string" && det.active_crs.trim() ? det.active_crs.trim() : "EPSG:4326",
+        get().customCrsPresets
+      ),
       usage: det.usage || { calls: 0, prompt_tokens: 0, cached_tokens: 0, completion_tokens: 0, cache_hit_ratio: 0, estimated_cny: 0 },
       ...(isSwitching
         ? {
@@ -439,23 +584,53 @@ export const useStudioStore = create<StudioState>((set, get) => ({
             toolFeed: [],
             selectedLayerPaths: [],
             selectedFids: [],
-            orderPinned: false,
+            orderPinned: hasExplicitOrder,
             soloLayerId: null,
             soloBackupVisible: null,
             highlightedFeature: null,
             pendingContainer: null,
           }
-        : {}),
+        : hasExplicitOrder
+          ? { orderPinned: true }
+          : {}),
     });
     openEventStream(sessionId);
-    const sessionLayers = [...(det.layers || [])].sort((a, b) =>
-      a.role === "result" && b.role !== "result" ? -1 : a.role !== "result" && b.role === "result" ? 1 : 0
-    );
+    const rawLayers: SessionLayerRecord[] = Array.isArray(det.layers) ? det.layers : [];
+    const sessionLayers = hasExplicitOrder
+      ? [...rawLayers].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+      : [...rawLayers].sort((a, b) =>
+          a.role === "result" && b.role !== "result" ? -1 : a.role !== "result" && b.role === "result" ? 1 : 0
+        );
     for (const lyr of sessionLayers) {
       const exists = get().layers.some((x) => normalizeLayerPath(x.path) === normalizeLayerPath(lyr.path));
       if (!exists) {
+        const preservedRole: LayerRole =
+          lyr.role === "result" || lyr.role === "input" || lyr.role === "intermediate" ? lyr.role : "input";
         void get().addLayerByPath(lyr.path, lyr.kind, {
-          role: lyr.role === "result" ? "result" : "intermediate",
+          role: preservedRole,
+          skipPersist: true,
+          initialStyle: {
+            ...(typeof lyr.visible === "boolean" ? { visible: lyr.visible } : {}),
+            ...(typeof lyr.opacity === "number" ? { opacity: lyr.opacity } : {}),
+            ...(typeof lyr.color === "string" && lyr.color ? { color: lyr.color } : {}),
+            ...(typeof lyr.band === "number" ? { band: lyr.band } : {}),
+            ...(typeof lyr.colormap === "string" && lyr.colormap ? { colormap: lyr.colormap } : {}),
+            ...(typeof lyr.classifyMethod === "string" && lyr.classifyMethod
+              ? { classifyMethod: lyr.classifyMethod }
+              : {}),
+            ...(typeof lyr.numClasses === "number" ? { numClasses: lyr.numClasses } : {}),
+            ...(lyr.styleField !== undefined ? { styleField: lyr.styleField } : {}),
+            ...(lyr.vectorStyleMode ? { vectorStyleMode: lyr.vectorStyleMode } : {}),
+            ...(lyr.vectorClassifyMethod ? { vectorClassifyMethod: lyr.vectorClassifyMethod } : {}),
+            ...(typeof lyr.vectorNumClasses === "number" ? { vectorNumClasses: lyr.vectorNumClasses } : {}),
+            ...(Array.isArray(lyr.vectorCategories) ? { vectorCategories: lyr.vectorCategories } : {}),
+            ...(Array.isArray(lyr.vectorRange) && lyr.vectorRange.length === 2 ? { vectorRange: lyr.vectorRange } : {}),
+            ...(typeof lyr.vectorColormap === "string" && lyr.vectorColormap ? { vectorColormap: lyr.vectorColormap } : {}),
+            ...(typeof lyr.useStyleForExport === "boolean" ? { useStyleForExport: lyr.useStyleForExport } : {}),
+            ...(typeof lyr.useColormapForExport === "boolean"
+              ? { useColormapForExport: lyr.useColormapForExport }
+              : {}),
+          },
         });
       }
     }
@@ -544,14 +719,16 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       const kind: "vector" | "raster" = kindHint || (meta.kind === "raster" ? "raster" : "vector");
       const name = formatLayerDisplayName(filePath);
       const newFields: string[] = (meta.fields || []).map((f: any) => f.name || String(f));
+      const initStyle = opts.initialStyle;
+      const desiredStyleField = preExisting?.styleField ?? initStyle?.styleField ?? null;
       const preservedStyleField =
-        preExisting?.styleField && (newFields.length === 0 || newFields.includes(preExisting.styleField))
-          ? preExisting.styleField
+        desiredStyleField && (newFields.length === 0 || newFields.includes(desiredStyleField))
+          ? desiredStyleField
           : null;
       const initialFullBbox = isValidWgs84Bbox(meta.bbox_wgs84) ? meta.bbox_wgs84 : null;
 
-      let nextVisible = preExisting?.visible ?? true;
-      if (!preExisting) {
+      let nextVisible = preExisting?.visible ?? initStyle?.visible ?? true;
+      if (!preExisting && initStyle?.visible === undefined) {
         if (role === "intermediate") {
           nextVisible = !hadResultBefore;
         } else {
@@ -568,21 +745,39 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         kind,
         role,
         sourceTool: opts.sourceTool ?? preExisting?.sourceTool,
-        userTouchedVisible: promotedToResult ? false : preExisting?.userTouchedVisible,
+        userTouchedVisible:
+          promotedToResult
+            ? false
+            : preExisting?.userTouchedVisible ?? (initStyle?.visible !== undefined ? true : undefined),
         visible: nextVisible,
         opacity:
           preExisting?.opacity ??
+          initStyle?.opacity ??
           (role === "input" ? (kind === "raster" ? 0.72 : 0.48) : kind === "raster" ? 0.85 : 0.78),
-        color: preExisting?.color || LAYER_COLORS[get().layers.length % LAYER_COLORS.length],
+        color: preExisting?.color || initStyle?.color || LAYER_COLORS[get().layers.length % LAYER_COLORS.length],
         styleField: preservedStyleField,
         breaks: preservedStyleField ? preExisting?.breaks ?? [] : [],
-        palette: RAMP_PALETTES,
-        band: preExisting?.band ?? 1,
+        palette: preExisting?.palette?.length ? preExisting.palette : RAMP_PALETTES,
+        vectorStyleMode:
+          preExisting?.vectorStyleMode ??
+          initStyle?.vectorStyleMode ??
+          (preservedStyleField ? "graduated" : "single"),
+        vectorClassifyMethod: preExisting?.vectorClassifyMethod ?? initStyle?.vectorClassifyMethod ?? "jenks",
+        vectorNumClasses: preExisting?.vectorNumClasses ?? initStyle?.vectorNumClasses ?? 5,
+        vectorCategories: preExisting?.vectorCategories ?? initStyle?.vectorCategories ?? [],
+        vectorRange: preExisting?.vectorRange ?? initStyle?.vectorRange ?? null,
+        vectorColormap: preExisting?.vectorColormap ?? initStyle?.vectorColormap ?? "nordic_snow",
+        useStyleForExport: preExisting?.useStyleForExport ?? initStyle?.useStyleForExport ?? false,
+        band: preExisting?.band ?? initStyle?.band ?? 1,
         bandCount: meta.bands?.length || 1,
-        colormap: preExisting?.colormap ?? "viridis",
+        colormap: preExisting?.colormap ?? initStyle?.colormap ?? "viridis",
+        classifyMethod: preExisting?.classifyMethod ?? initStyle?.classifyMethod,
+        numClasses: preExisting?.numClasses ?? initStyle?.numClasses ?? 5,
+        useColormapForExport: preExisting?.useColormapForExport ?? initStyle?.useColormapForExport ?? false,
         bboxWgs84: initialFullBbox,
         fullBboxWgs84: initialFullBbox,
         fields: newFields,
+        crs: typeof meta.crs === "string" ? meta.crs : preExisting?.crs ?? null,
         geometryType: meta.geometry_type,
         totalFeatures: meta.feature_count,
         warnings: Array.isArray(meta.warnings) ? meta.warnings : [],
@@ -591,10 +786,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
       set((s) => {
         const autoCollapseOldIntermediate =
-          role === "result" || (!preExisting && role === "intermediate" && !hadResultBefore);
+          !initStyle && (role === "result" || (!preExisting && role === "intermediate" && !hadResultBefore));
         const mapped = (s.layers.some((l) => l.id === id)
           ? s.layers.map((l) => (l.id === id ? baseLayer : l))
-          : [baseLayer, ...s.layers]
+          : s.orderPinned && initStyle
+            ? [...s.layers, baseLayer]
+            : [baseLayer, ...s.layers]
         ).map((l) =>
           autoCollapseOldIntermediate && l.id !== id && l.role === "intermediate" && !l.userTouchedVisible
             ? { ...l, visible: false }
@@ -605,6 +802,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           activeLayerId: s.activeLayerId ?? id,
         };
       });
+      if (!opts.skipPersist) {
+        scheduleSessionLayersSave(targetSessionId, () => get().layers);
+      }
 
       const isStale = () =>
         get().activeSessionId !== targetSessionId ||
@@ -664,6 +864,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           path: filePath,
           band: baseLayer.band,
           colormap: baseLayer.colormap,
+          classify_method: baseLayer.classifyMethod,
+          num_classes:
+            baseLayer.classifyMethod && !["continuous", "unique"].includes(baseLayer.classifyMethod)
+              ? baseLayer.numClasses ?? 5
+              : undefined,
           width: 1024,
           height: 1024,
           _ts: Date.now(),
@@ -702,14 +907,16 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }
   },
 
-  toggleLayerVisible: (id) =>
+  toggleLayerVisible: (id) => {
     set((s) => ({
       soloLayerId: null,
       soloBackupVisible: null,
       layers: s.layers.map((l) => (l.id === id ? { ...l, visible: !l.visible, userTouchedVisible: true } : l)),
-    })),
+    }));
+    scheduleSessionLayersSave(get().activeSessionId, () => get().layers);
+  },
 
-  toggleLayerSolo: (id) =>
+  toggleLayerSolo: (id) => {
     set((s) => {
       if (s.soloLayerId === id) {
         const backup = s.soloBackupVisible || {};
@@ -728,12 +935,16 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         soloBackupVisible: backup,
         layers: s.layers.map((l) => ({ ...l, visible: l.id === id })),
       };
-    }),
+    });
+    scheduleSessionLayersSave(get().activeSessionId, () => get().layers);
+  },
 
-  setLayerOpacity: (id, opacity) =>
-    set((s) => ({ layers: s.layers.map((l) => (l.id === id ? { ...l, opacity } : l)) })),
+  setLayerOpacity: (id, opacity) => {
+    set((s) => ({ layers: s.layers.map((l) => (l.id === id ? { ...l, opacity } : l)) }));
+    scheduleSessionLayersSave(get().activeSessionId, () => get().layers);
+  },
 
-  moveLayer: (id, dir) =>
+  moveLayer: (id, dir) => {
     set((s) => {
       const idx = s.layers.findIndex((l) => l.id === id);
       const next = idx + dir;
@@ -742,15 +953,19 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       const [item] = copy.splice(idx, 1);
       copy.splice(next, 0, item);
       return { layers: copy, orderPinned: true };
-    }),
+    });
+    scheduleSessionLayersSave(get().activeSessionId, () => get().layers);
+  },
 
-  resetLayerOrder: () =>
+  resetLayerOrder: () => {
     set((s) => ({
       orderPinned: false,
       layers: sortLayersByCartography(s.layers),
-    })),
+    }));
+    scheduleSessionLayersSave(get().activeSessionId, () => get().layers);
+  },
 
-  removeLayer: (id) =>
+  removeLayer: (id) => {
     set((s) => {
       const removed = s.layers.find((l) => l.id === id);
       const clearH =
@@ -762,7 +977,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         ...(s.soloLayerId === id ? { soloLayerId: null, soloBackupVisible: null } : {}),
         ...(clearH ? { highlightedFeature: null } : {}),
       };
-    }),
+    });
+    scheduleSessionLayersSave(get().activeSessionId, () => get().layers);
+  },
 
   zoomToLayer: (bbox) => {
     if (!isValidWgs84Bbox(bbox)) {
@@ -848,40 +1065,160 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const lyr = get().layers.find((l) => l.id === id);
     if (!lyr) return;
     if (!field) {
-      set((s) => ({ layers: s.layers.map((l) => (l.id === id ? { ...l, styleField: null, breaks: [] } : l)) }));
+      await get().updateVectorStyle(id, { mode: "single", field: null });
       return;
     }
-    const res = await api.getAttributes(lyr.path, { page: 1, page_size: 10, stats_field: field });
-    const breaks: number[] = res.stats?.quantile_breaks || [];
-    set((s) => ({ layers: s.layers.map((l) => (l.id === id ? { ...l, styleField: field, breaks } : l)) }));
+    const mode: VectorStyleMode =
+      lyr.vectorStyleMode && lyr.vectorStyleMode !== "single" ? lyr.vectorStyleMode : "graduated";
+    await get().updateVectorStyle(id, { mode, field });
   },
 
-  setLayerColor: (id, color) =>
-    set((s) => ({ layers: s.layers.map((l) => (l.id === id ? { ...l, color } : l)) })),
+  updateVectorStyle: async (id, patch) => {
+    const lyr = get().layers.find((l) => l.id === id);
+    if (!lyr) return;
+    const nextMode: VectorStyleMode = patch.mode ?? lyr.vectorStyleMode ?? (lyr.styleField ? "graduated" : "single");
+    const nextField = patch.field !== undefined ? patch.field : lyr.styleField;
+    const nextMethod: VectorClassifyMethod = patch.classifyMethod ?? lyr.vectorClassifyMethod ?? "jenks";
+    const nextClasses = Math.max(3, Math.min(10, patch.numClasses ?? lyr.vectorNumClasses ?? 5));
+    const defaultCmap = nextMode === "unique" ? "pub_lulc" : "nordic_snow";
+    const nextColormap =
+      patch.colormap ??
+      (patch.mode === "unique" && !isDiscreteColormap(lyr.vectorColormap || "")
+        ? "pub_lulc"
+        : lyr.vectorColormap || defaultCmap);
+    const nextPalette =
+      nextMode === "unique"
+        ? getDiscreteColors(nextColormap) || getSteppedColors(nextColormap, 8)
+        : getSteppedColors(nextColormap, nextClasses);
 
-  setVectorPalette: (id, palette) =>
-    set((s) => ({ layers: s.layers.map((l) => (l.id === id ? { ...l, palette } : l)) })),
+    if (nextMode === "single" || !nextField) {
+      set((s) => ({
+        layers: s.layers.map((l) =>
+          l.id === id
+            ? {
+                ...l,
+                vectorStyleMode: nextMode,
+                styleField: nextMode === "single" ? null : nextField,
+                vectorClassifyMethod: nextMethod,
+                vectorNumClasses: nextClasses,
+                vectorColormap: nextColormap,
+                palette: nextPalette,
+                breaks: [],
+                vectorCategories: [],
+                vectorRange: null,
+              }
+            : l
+        ),
+      }));
+      scheduleSessionLayersSave(get().activeSessionId, () => get().layers);
+      return;
+    }
 
-  updateRasterStyle: (id, band, colormap) => {
+    const res = await api.getAttributes(lyr.path, {
+      page: 1,
+      page_size: 10,
+      stats_field: nextField,
+      classify_method: nextMode === "unique" ? "unique" : nextMethod,
+      num_classes: nextClasses,
+    });
+    const st = res.stats || {};
+    const breaks: number[] = Array.isArray(st.breaks)
+      ? st.breaks
+      : Array.isArray(st.quantile_breaks)
+        ? st.quantile_breaks
+        : [];
+    const categories: string[] = Array.isArray(st.categories) ? st.categories : [];
+    const range: [number, number] | null =
+      typeof st.min === "number" && typeof st.max === "number" ? [st.min, st.max] : null;
+
     set((s) => ({
       layers: s.layers.map((l) =>
         l.id === id
           ? {
               ...l,
-              band,
-              colormap,
-              rasterUrl: buildAuthedUrl("/api/spatial/raster/preview", {
-                path: l.path,
-                band,
-                colormap,
-                width: 1024,
-                height: 1024,
-                _ts: Date.now(),
-              }),
+              vectorStyleMode: nextMode,
+              styleField: nextField,
+              vectorClassifyMethod: nextMethod,
+              vectorNumClasses: nextClasses,
+              vectorColormap: nextColormap,
+              palette: nextPalette,
+              breaks,
+              vectorCategories: categories,
+              vectorRange: range,
             }
           : l
       ),
     }));
+    scheduleSessionLayersSave(get().activeSessionId, () => get().layers);
+  },
+
+  setVectorColormap: (id, colormap) => {
+    set((s) => ({
+      layers: s.layers.map((l) => {
+        if (l.id !== id) return l;
+        const mode = l.vectorStyleMode ?? (l.styleField ? "graduated" : "single");
+        const k = l.vectorNumClasses ?? 5;
+        const nextPalette =
+          mode === "unique"
+            ? getDiscreteColors(colormap) || getSteppedColors(colormap, 8)
+            : getSteppedColors(colormap, k);
+        return { ...l, vectorColormap: colormap, palette: nextPalette };
+      }),
+    }));
+    scheduleSessionLayersSave(get().activeSessionId, () => get().layers);
+  },
+
+  setLayerUseStyleForExport: (id, enabled) => {
+    set((s) => ({
+      layers: s.layers.map((l) => (l.id === id ? { ...l, useStyleForExport: enabled } : l)),
+    }));
+    scheduleSessionLayersSave(get().activeSessionId, () => get().layers);
+  },
+
+  setLayerColor: (id, color) => {
+    set((s) => ({ layers: s.layers.map((l) => (l.id === id ? { ...l, color } : l)) }));
+    scheduleSessionLayersSave(get().activeSessionId, () => get().layers);
+  },
+
+  setVectorPalette: (id, palette) => {
+    set((s) => ({ layers: s.layers.map((l) => (l.id === id ? { ...l, palette } : l)) }));
+    scheduleSessionLayersSave(get().activeSessionId, () => get().layers);
+  },
+
+  updateRasterStyle: (id, band, colormap, classifyMethod, numClasses) => {
+    set((s) => ({
+      layers: s.layers.map((l) => {
+        if (l.id !== id) return l;
+        const nextMethod = classifyMethod ?? l.classifyMethod;
+        const nextClasses = numClasses ?? l.numClasses ?? 5;
+        return {
+          ...l,
+          band,
+          colormap,
+          classifyMethod: nextMethod,
+          numClasses: nextClasses,
+          rasterUrl: buildAuthedUrl("/api/spatial/raster/preview", {
+            path: l.path,
+            band,
+            colormap,
+            classify_method: nextMethod,
+            num_classes:
+              nextMethod && !["continuous", "unique"].includes(nextMethod) ? nextClasses : undefined,
+            width: 1024,
+            height: 1024,
+            _ts: Date.now(),
+          }),
+        };
+      }),
+    }));
+    scheduleSessionLayersSave(get().activeSessionId, () => get().layers);
+  },
+
+  setLayerUseColormapForExport: (id, enabled) => {
+    set((s) => ({
+      layers: s.layers.map((l) => (l.id === id ? { ...l, useColormapForExport: enabled } : l)),
+    }));
+    scheduleSessionLayersSave(get().activeSessionId, () => get().layers);
   },
 
   toggleLayerSelectedForContext: (path) =>
@@ -898,9 +1235,58 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   setLeftPaneOpen: (leftPaneOpen) => set({ leftPaneOpen }),
   setPickerOpen: (pickerOpen) => set({ pickerOpen }),
   setChatDraft: (chatDraft) => set({ chatDraft }),
+  insertLayerMentionToChat: (path, name) => {
+    const label = (name || path.split(/[\\/]/).pop() || path).trim();
+    const s = get();
+    const nextSelected = s.selectedLayerPaths.includes(path)
+      ? s.selectedLayerPaths
+      : [...s.selectedLayerPaths, path];
+    set({
+      selectedLayerPaths: nextSelected,
+      rightPaneOpen: true,
+      rightPaneTab: "chat",
+      pendingChatMention: { text: `@${label}`, path, nonce: Date.now() + Math.random() },
+    });
+  },
+  clearPendingChatMention: () => set({ pendingChatMention: null }),
   setMapTool: (mapTool) => set({ mapTool }),
   setBasemap: (basemap) => set(basemap === "offline" ? { basemap, terrainEnabled: false } : { basemap }),
   setTerrainEnabled: (enabled) => set({ terrainEnabled: enabled && get().basemap !== "offline" }),
+  setGlobeEnabled: (enabled) => set({ globeEnabled: Boolean(enabled) }),
+  setActiveCrs: (crs, label) => {
+    const clean = (crs || "").trim() || "EPSG:4326";
+    const resolvedLabel = (label || "").trim() || formatCrsShortLabel(clean, get().customCrsPresets);
+    set({ activeCrs: clean, activeCrsLabel: resolvedLabel });
+    scheduleSessionLayersSave(get().activeSessionId, () => get().layers, () => get().activeCrs);
+  },
+  addCustomCrsPreset: ({ label, value }) => {
+    const cleanVal = value.trim();
+    const cleanLabel = label.trim() || cleanVal;
+    const id = `custom_${cleanVal.toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 32)}`;
+    const entry: CrsPreset = {
+      id,
+      label: cleanLabel,
+      shortLabel: cleanLabel.length > 18 ? `${cleanLabel.slice(0, 16)}…` : cleanLabel,
+      value: cleanVal,
+      group: "custom",
+      isCustom: true,
+    };
+    const next = [entry, ...get().customCrsPresets.filter((x) => x.value !== cleanVal && x.id !== id)];
+    saveCustomCrsPresets(next);
+    set({ customCrsPresets: next });
+    return entry;
+  },
+  removeCustomCrsPreset: (id) => {
+    const next = get().customCrsPresets.filter((x) => x.id !== id);
+    saveCustomCrsPresets(next);
+    set({ customCrsPresets: next });
+  },
+  reprojectLayerToFile: async (path, targetCrs) => {
+    const sid = get().activeSessionId;
+    const res = await api.reprojectLayer({ path, target_crs: targetCrs, session_id: sid || undefined });
+    await get().addLayerByPath(res.output_path, res.kind, { role: "result" });
+    set({ toast: `已重投影另存为：${formatLayerDisplayName(res.output_path)} (${res.target_crs})` });
+  },
   setBasemapLabels: (basemapLabels) => {
     const revision = ++basemapLabelsRevision;
     pendingBasemapLabelsSaves++;
@@ -952,6 +1338,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   setClickedPoint: (clickedPointWgs84) => set({ clickedPointWgs84 }),
   addFigureAnnotation: (ann) => set((s) => ({ figureAnnotations: [...s.figureAnnotations, ann] })),
   removeFigureAnnotation: (id) => set((s) => ({ figureAnnotations: s.figureAnnotations.filter((a) => a.id !== id) })),
+  setInheritLayoutSpec: (inheritLayoutSpec) => set({ inheritLayoutSpec }),
   setExecutionPolicy: (executionPolicy) => set({ executionPolicy }),
   setAttrLayerPath: (attrLayerPath) => set({ attrLayerPath }),
   setSelectedExecId: (selectedExecId) => set({ selectedExecId }),
@@ -960,8 +1347,41 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   buildWorkspaceContext: () => {
     const s = get();
+    const layer_colormaps: LayerColormapPreference[] = s.layers
+      .filter((l) => l.kind === "raster" && l.useColormapForExport === true)
+      .map((l) => ({
+        path: l.path,
+        name: l.name,
+        band: l.band,
+        colormap: l.colormap,
+        discrete: isDiscreteColormap(l.colormap) || Boolean(l.classifyMethod && l.classifyMethod !== "continuous"),
+        ...(l.classifyMethod ? { classify_method: l.classifyMethod } : {}),
+        ...(l.classifyMethod && !["continuous", "unique"].includes(l.classifyMethod)
+          ? { num_classes: l.numClasses ?? 5 }
+          : {}),
+      }));
+    const layer_styles: LayerStylePreference[] = s.layers
+      .filter((l) => l.kind === "vector" && l.useStyleForExport === true)
+      .map((l) => {
+        const mode = l.vectorStyleMode ?? (l.styleField ? "graduated" : "single");
+        return {
+          path: l.path,
+          name: l.name,
+          style_mode: mode,
+          ...(l.styleField ? { field: l.styleField } : {}),
+          ...(mode === "graduated" && l.vectorClassifyMethod ? { classify_method: l.vectorClassifyMethod } : {}),
+          ...(mode === "graduated" ? { num_classes: l.vectorNumClasses ?? 5 } : {}),
+          ...(mode !== "single" && l.vectorColormap ? { colormap: l.vectorColormap } : {}),
+          color: l.color,
+        };
+      });
+    const latestSpecFig = [...s.figures].reverse().find((f) => f.layout_spec_path);
     return {
       project_path: s.projectDir || undefined,
+      active_crs: s.activeCrs || undefined,
+      ...(s.inheritLayoutSpec && latestSpecFig?.layout_spec_path
+        ? { inherit_layout_spec_path: latestSpecFig.layout_spec_path }
+        : {}),
       selected_layers: s.selectedLayerPaths.length ? s.selectedLayerPaths : s.layers.filter((l) => l.visible).map((l) => l.path),
       visible_layers: s.layers.filter((l) => l.visible).map((l) => l.path),
       selected_feature_ids: s.selectedFids,
@@ -974,6 +1394,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         note,
         ...(target_gid ? { target_gid } : {}),
       })),
+      ...(layer_colormaps.length > 0 ? { layer_colormaps } : {}),
+      ...(layer_styles.length > 0 ? { layer_styles } : {}),
       execution_policy: s.executionPolicy,
     };
   },

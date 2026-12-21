@@ -120,9 +120,36 @@ def run_python_script(
     ]
     if outcome["status"] == "succeeded" and outputs:
         attach_spatial_vitals(outputs, launcher)
+        _protected_resolved = [p.expanduser().resolve() for p in protected_paths] if protected_paths else []
+        _snapped_fig_dirs: set[Path] = set()
         for item in outputs:
             p_raw = str(item.get("path") or "")
-            if p_raw.lower().endswith("manifest.json") and Path(p_raw).is_file():
+            if not p_raw:
+                continue
+            p_obj = Path(p_raw)
+            if p_obj.name.lower() in {"manifest.json", "layout_spec.json"} and p_obj.is_file():
+                fig_dir = p_obj.parent.resolve()
+                if fig_dir not in _snapped_fig_dirs and snapshot.is_file():
+                    if not any(fig_dir == root or fig_dir.is_relative_to(root) for root in _protected_resolved):
+                        try:
+                            from gis_agent.integrations.plotting.layout_spec import (
+                                LAYOUT_SPEC_FILENAME,
+                                RENDER_SOURCE_FILENAME,
+                                load_layout_spec,
+                                save_layout_spec,
+                            )
+
+                            render_src = (fig_dir / RENDER_SOURCE_FILENAME).resolve()
+                            render_src.write_bytes(snapshot.read_bytes())
+                            spec_file = fig_dir / LAYOUT_SPEC_FILENAME
+                            if spec_file.is_file():
+                                spec_data = load_layout_spec(spec_file)
+                                spec_data.setdefault("source", {})["script_path"] = str(render_src)
+                                save_layout_spec(spec_data, spec_file)
+                            _snapped_fig_dirs.add(fig_dir)
+                        except Exception:
+                            pass
+            if p_raw.lower().endswith("manifest.json") and p_obj.is_file():
                 try:
                     from gis_agent.integrations.plotting.runtime import parse_manifest_hygiene
 

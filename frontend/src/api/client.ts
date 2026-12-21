@@ -4,6 +4,13 @@ import type {
   ExecutionRow,
   FigureItem,
   IdentifyResult,
+  LayoutInfoResponse,
+  LayoutRenderResponse,
+  LayoutSpec,
+  OpenedLayoutProject,
+  SavedLayoutItem,
+  SavedLayoutSaveResponse,
+  SessionLayerRecord,
   SessionSummary,
 } from "../types/studio";
 
@@ -130,6 +137,55 @@ export const api = {
       body: JSON.stringify({ session_id: session_id || null }),
     }),
   getSessionDetail: (sessionId: string) => apiFetch<any>(`/api/sessions/${encodeURIComponent(sessionId)}`),
+  saveSessionLayers: (sessionId: string, layers: SessionLayerRecord[], active_crs?: string | null) =>
+    apiFetch<{ ok: boolean; session_id: string; layers: SessionLayerRecord[]; active_crs?: string | null; skipped: number }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/layers`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ layers, ...(active_crs ? { active_crs } : {}) }),
+      }
+    ),
+  validateCrs: (payload: { crs: string; lon?: number; lat?: number }) =>
+    apiFetch<{
+      ok: boolean;
+      input: string;
+      resolved_crs: string;
+      name: string;
+      is_geographic: boolean;
+      is_projected: boolean;
+      proj4: string;
+    }>("/api/spatial/crs/validate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  previewCrs: (payload: { crs: string; study_bbox_wgs84?: [number, number, number, number] | null }) =>
+    apiFetch<{
+      ok: boolean;
+      resolved_crs: string;
+      name: string;
+      width: number;
+      height: number;
+      graticules: string[];
+      outline: string[];
+      study_box: string | null;
+      distortion_hint: string;
+    }>("/api/spatial/crs/preview", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  reprojectLayer: (payload: { path: string; target_crs: string; session_id?: string }) =>
+    apiFetch<{
+      ok: boolean;
+      source_path: string;
+      output_path: string;
+      kind: "vector" | "raster";
+      source_crs: string;
+      target_crs: string;
+      target_crs_name: string;
+    }>("/api/spatial/reproject", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   sendMessage: (sessionId: string, text: string, workspace_context?: Record<string, any> | null) =>
     apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
       method: "POST",
@@ -176,7 +232,16 @@ export const api = {
     }),
   getAttributes: (
     path: string,
-    opts: { page?: number; page_size?: number; sort_by?: string; order?: string; query?: string; stats_field?: string } = {}
+    opts: {
+      page?: number;
+      page_size?: number;
+      sort_by?: string;
+      order?: string;
+      query?: string;
+      stats_field?: string;
+      classify_method?: string;
+      num_classes?: number;
+    } = {}
   ) =>
     apiFetch<any>(
       `/api/spatial/attributes?${new URLSearchParams({
@@ -187,10 +252,47 @@ export const api = {
         ...(opts.order ? { order: opts.order } : {}),
         ...(opts.query ? { query: opts.query } : {}),
         ...(opts.stats_field ? { stats_field: opts.stats_field } : {}),
+        ...(opts.classify_method ? { classify_method: opts.classify_method } : {}),
+        ...(opts.num_classes !== undefined ? { num_classes: String(opts.num_classes) } : {}),
       }).toString()}`
     ),
   listFigures: (sessionId: string) =>
     apiFetch<{ session_id: string; figures: FigureItem[] }>(`/api/figures/${encodeURIComponent(sessionId)}`),
+  getFigureLayout: (params: { figure_dir?: string; path?: string }) =>
+    apiFetch<LayoutInfoResponse>(
+      `/api/figures/layout?${new URLSearchParams({
+        ...(params.figure_dir ? { figure_dir: params.figure_dir } : {}),
+        ...(params.path ? { path: params.path } : {}),
+      }).toString()}`
+    ),
+  renderFigureLayout: (payload: {
+    figure_dir?: string;
+    layout_path?: string;
+    layout_spec: LayoutSpec;
+    formats?: string[];
+  }) =>
+    apiFetch<LayoutRenderResponse>("/api/figures/layout/render", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  saveLayoutProject: (payload: {
+    name: string;
+    figure_dir?: string;
+    layout_path?: string;
+    layout_spec?: LayoutSpec;
+    save_path?: string;
+  }) =>
+    apiFetch<SavedLayoutSaveResponse>("/api/layouts/save", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  listSavedLayouts: () =>
+    apiFetch<{ layouts: SavedLayoutItem[] }>("/api/layouts"),
+  openLayoutProject: (payload: { layout_path: string }) =>
+    apiFetch<OpenedLayoutProject>("/api/layouts/open", {
+      method: "POST",
+      body: JSON.stringify({ path: payload.layout_path }),
+    }),
   getExecutions: (sessionId: string, executionId?: string, section = "summary", cursor = 0) =>
     apiFetch<{ ok: boolean; items?: ExecutionRow[]; text?: string; error?: string; next_cursor?: number | null }>(
       `/api/executions/${encodeURIComponent(sessionId)}?${new URLSearchParams({

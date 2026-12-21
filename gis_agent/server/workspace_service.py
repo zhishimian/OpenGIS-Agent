@@ -33,11 +33,13 @@ BASEMAP_CONFIG_FIELDS = ("carto_api_key", "tianditu_token")
 
 
 class StudioPreferences(BaseModel):
-    north_style: Literal["compass_star", "sleek_needle", "chevron", "line_arrow"]
-    scale_style: Literal["cartographic", "ticked", "double_box"]
+    north_style: Literal["compass_star", "sleek_needle", "chevron", "line_arrow", "none"]
+    scale_style: Literal["cartographic", "ticked", "double_box", "none"]
     basemap: Literal["offline", "osm", "positron", "dark", "voyager", "tianditu_vec", "tianditu_img", "tianditu_ter", "esri_street", "esri_imagery", "esri_topo"]
     basemap_labels: bool = True
     hillshade_overlay: bool = False
+    show_title: bool = True
+    show_graticule: bool = True
     execution_policy: Literal["auto", "plan_first", "step_review"]
     label_language: Literal["随任务", "中文", "英文", "中英双语"]
     carto_api_key: str = ""
@@ -94,8 +96,24 @@ class WorkspaceService:
         self._lock = RLock()
         self.project_dir = project_dir.expanduser().resolve()
         self.settings_path = (settings_path or _user_settings_path()).expanduser().resolve()
-        self.attached_files: set[Path] = set()
+        self.attached_files: set[Path] = self._load_persisted_attached_files()
         self._runtime_api_keys: dict[str, str] = {}
+
+    def _load_persisted_attached_files(self) -> set[Path]:
+        raw = self._read_settings().get("attached_files")
+        if not isinstance(raw, list):
+            return set()
+        found: set[Path] = set()
+        for item in raw:
+            if not isinstance(item, str) or not item.strip():
+                continue
+            try:
+                p = Path(item).expanduser().resolve()
+                if p.exists():
+                    found.add(p)
+            except OSError:
+                continue
+        return found
 
     def _read_settings(self) -> dict[str, Any]:
         if not self.settings_path.is_file():
@@ -136,6 +154,10 @@ class WorkspaceService:
             values["basemap_labels"] = True
         if not isinstance(values.get("hillshade_overlay"), bool):
             values["hillshade_overlay"] = False
+        if not isinstance(values.get("show_title"), bool):
+            values["show_title"] = True
+        if not isinstance(values.get("show_graticule"), bool):
+            values["show_graticule"] = True
         for key in BASEMAP_CONFIG_FIELDS:
             value = values.get(key)
             values[key] = value.strip() if isinstance(value, str) else ""
@@ -153,6 +175,10 @@ class WorkspaceService:
                 values["basemap_labels"] = existing.get("basemap_labels", True)
             if "hillshade_overlay" not in preferences.model_fields_set:
                 values["hillshade_overlay"] = existing.get("hillshade_overlay", False)
+            if "show_title" not in preferences.model_fields_set:
+                values["show_title"] = existing.get("show_title", True)
+            if "show_graticule" not in preferences.model_fields_set:
+                values["show_graticule"] = existing.get("show_graticule", True)
             self._write_settings({"preferences": values})
             return values
 
@@ -304,6 +330,7 @@ class WorkspaceService:
             raise ValueError(f"不支持附加预览的文件类型：{ext or '无后缀'}")
         with self._lock:
             self.attached_files.add(target)
+            self._write_settings({"attached_files": sorted(str(p) for p in self.attached_files if p.exists())})
         return {
             "path": str(target),
             "name": target.name,
