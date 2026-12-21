@@ -12,7 +12,9 @@
     "dsh-plugin-opengis": "./bin/setup.js"
   },
   "dsh": {
-    "bundle": "cordis.patch.yml"
+    "bundle": {
+      "patch": "cordis.patch.yml"
+    }
   },
   "files": [
     "index.js",
