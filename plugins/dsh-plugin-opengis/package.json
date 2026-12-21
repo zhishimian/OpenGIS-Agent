@@ -11,6 +11,9 @@
   "bin": {
     "dsh-plugin-opengis": "./bin/setup.js"
   },
+  "dsh": {
+    "bundle": "cordis.patch.yml"
+  },
   "files": [
     "index.js",
     "bin/",
