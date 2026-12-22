@@ -179,19 +179,51 @@ function computeSnap(
   };
 }
 
+function buildHaloShadow(halo?: boolean, color = "#ffffff", width = 2.4): string | undefined {
+  if (!halo) return undefined;
+  const r = Math.max(0.5, Math.min(3.5, width * 0.65));
+  return [
+    `${r}px 0 0 ${color}`,
+    `${-r}px 0 0 ${color}`,
+    `0 ${r}px 0 ${color}`,
+    `0 ${-r}px 0 ${color}`,
+    `${r}px ${r}px 0 ${color}`,
+    `${-r}px ${r}px 0 ${color}`,
+    `${r}px ${-r}px 0 ${color}`,
+    `${-r}px ${-r}px 0 ${color}`,
+  ].join(", ");
+}
+
 function getElementTextMeta(
   spec: LayoutSpec | null | undefined,
   key: LayoutElementKey,
   kind: LayoutElementKind
-): { text: string; fontsize: number } | null {
+): { text: string; fontsize: number; font_family?: string; halo?: boolean; halo_color?: string; halo_width?: number } | null {
   if (!spec) return null;
   if (kind === "title") {
-    return { text: spec.elements.title?.text || "", fontsize: spec.elements.title?.fontsize || 14 };
+    const t = spec.elements.title;
+    return {
+      text: t?.text || "",
+      fontsize: t?.fontsize || 14,
+      font_family: t?.font_family,
+      halo: t?.halo,
+      halo_color: t?.halo_color,
+      halo_width: t?.halo_width,
+    };
   }
   if (kind === "panel_title") {
     const id = key.slice("panel_title:".length);
     const hit = (spec.elements.panel_titles || []).find((x) => x.id === id);
-    return hit ? { text: hit.text || "", fontsize: hit.fontsize || 12 } : null;
+    return hit
+      ? {
+          text: hit.text || "",
+          fontsize: hit.fontsize || 12,
+          font_family: hit.font_family,
+          halo: hit.halo,
+          halo_color: hit.halo_color,
+          halo_width: hit.halo_width,
+        }
+      : null;
   }
   return null;
 }
@@ -551,6 +583,7 @@ export function LayoutEditorOverlay({
                       color: ann.color || "#1f2328",
                       fontWeight: ann.bold ? 700 : 400,
                       fontStyle: ann.italic ? "italic" : "normal",
+                      textShadow: buildHaloShadow(ann.halo, ann.halo_color, ann.halo_width),
                     }}
                   >
                     <span>{ann.text || "空文本框"}</span>
@@ -560,7 +593,14 @@ export function LayoutEditorOverlay({
             ) : isTextChanged && curTextMeta ? (
               <div
                 className="w-full h-full overflow-hidden bg-white flex items-center justify-center px-1 text-[#181817] pointer-events-none select-none font-semibold"
-                style={{ fontSize: `${Math.max(10, Math.min(28, (curTextMeta.fontsize || 14) * 0.9))}px` }}
+                style={{
+                  fontSize: `${Math.max(10, Math.min(28, (curTextMeta.fontsize || 14) * 0.9))}px`,
+                  fontFamily:
+                    curTextMeta.font_family && curTextMeta.font_family in FONT_FAMILY_CSS
+                      ? FONT_FAMILY_CSS[curTextMeta.font_family as keyof typeof FONT_FAMILY_CSS]
+                      : undefined,
+                  textShadow: buildHaloShadow(curTextMeta.halo, curTextMeta.halo_color, curTextMeta.halo_width),
+                }}
               >
                 <span className="truncate">{curTextMeta.text}</span>
               </div>

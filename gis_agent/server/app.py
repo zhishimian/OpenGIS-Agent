@@ -449,6 +449,7 @@ def create_app(
         p_high: float = 98.0,
         classify_method: str | None = None,
         num_classes: int | None = None,
+        vcenter: float | None = None,
     ):
         def run():
             uri = _auth_uri(path)
@@ -469,6 +470,7 @@ def create_app(
                 p_high=p_high,
                 classify_method=classify_method,
                 num_classes=num_classes,
+                vcenter=vcenter,
             )
 
         data = _guard_http(run)
@@ -513,6 +515,7 @@ def create_app(
         stats_field: str | None = None,
         classify_method: str | None = None,
         num_classes: int | None = None,
+        vcenter: float | None = None,
     ) -> dict[str, Any]:
         return _guard_http(
             lambda: spatial.get_attributes(
@@ -525,6 +528,7 @@ def create_app(
                 stats_field=stats_field,
                 classify_method=classify_method,
                 num_classes=num_classes,
+                vcenter=vcenter,
             )
         )
 

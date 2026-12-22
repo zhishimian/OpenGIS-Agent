@@ -130,25 +130,42 @@ export const DISCRETE_RASTER_RAMPS: DiscreteRasterRamp[] = [
 const DISCRETE_MAP = new Map(DISCRETE_RASTER_RAMPS.map((r) => [r.id, r]));
 const CONTINUOUS_MAP = new Map(CONTINUOUS_RASTER_RAMPS.map((r) => [r.id, r]));
 
+export function stripCmapReverse(id: string): { base: string; reversed: boolean } {
+  const clean = (id || "").trim();
+  if (clean.endsWith("_r") && clean.length > 2) {
+    return { base: clean.slice(0, -2), reversed: true };
+  }
+  return { base: clean, reversed: false };
+}
+
 export function isDiscreteColormap(id: string): boolean {
-  return DISCRETE_MAP.has(id);
+  return DISCRETE_MAP.has(stripCmapReverse(id).base);
 }
 
 export function getDiscreteColors(id: string): string[] | null {
-  return DISCRETE_MAP.get(id)?.colors ?? null;
+  const { base, reversed } = stripCmapReverse(id);
+  const cols = DISCRETE_MAP.get(base)?.colors;
+  if (!cols) return null;
+  return reversed ? [...cols].reverse() : cols;
 }
 
 export function getContinuousCss(id: string): string {
-  return CONTINUOUS_MAP.get(id)?.css ?? CONTINUOUS_MAP.get("viridis")!.css;
+  const { base, reversed } = stripCmapReverse(id);
+  const entry = CONTINUOUS_MAP.get(base) ?? CONTINUOUS_MAP.get("viridis")!;
+  if (!reversed) return entry.css;
+  return `linear-gradient(90deg,${[...entry.stops].reverse().join(",")})`;
 }
 
 export function getSteppedColors(id: string, count: number = 5): string[] {
+  const { base, reversed } = stripCmapReverse(id);
   const k = Math.max(2, Math.min(12, count));
-  const disc = DISCRETE_MAP.get(id)?.colors;
+  const disc = DISCRETE_MAP.get(base)?.colors;
   if (disc && disc.length > 0) {
-    return Array.from({ length: k }, (_, i) => disc[i % disc.length]);
+    const src = reversed ? [...disc].reverse() : disc;
+    return Array.from({ length: k }, (_, i) => src[i % src.length]);
   }
-  const cont = CONTINUOUS_MAP.get(id)?.stops ?? CONTINUOUS_MAP.get("viridis")!.stops;
+  const contRaw = CONTINUOUS_MAP.get(base)?.stops ?? CONTINUOUS_MAP.get("viridis")!.stops;
+  const cont = reversed ? [...contRaw].reverse() : contRaw;
   if (cont.length === 1) return Array(k).fill(cont[0]);
   return Array.from({ length: k }, (_, i) => {
     const pos = Math.round((i / (k - 1)) * (cont.length - 1));

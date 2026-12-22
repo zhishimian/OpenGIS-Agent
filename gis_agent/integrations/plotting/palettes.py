@@ -283,13 +283,9 @@ def get_scientific_cmap(
             cmap = mcolors.ListedColormap(colors, name=raw_name)
         elif key in SEQUENTIAL_PALETTES:
             stops = list(SEQUENTIAL_PALETTES[key])
-            if want_reverse:
-                stops = stops[::-1]
             cmap = mcolors.LinearSegmentedColormap.from_list(raw_name, stops, N=256)
         elif key in DIVERGING_PALETTES:
             stops = list(DIVERGING_PALETTES[key])
-            if want_reverse:
-                stops = stops[::-1]
             cmap = mcolors.LinearSegmentedColormap.from_list(raw_name, stops, N=256)
         else:
             try:

@@ -185,6 +185,10 @@ export interface LayoutTitleElement {
   fontsize: number;
   ha: LayoutTextAlign;
   visible: boolean;
+  font_family?: LayoutFontFamily;
+  halo?: boolean;
+  halo_color?: string;
+  halo_width?: number;
 }
 
 export interface LayoutLegendElement {
@@ -222,6 +226,7 @@ export interface LayoutMapPanelElement {
   frame_linewidth?: number;
   tick_fontsize?: number;
   colormap?: string | null;
+  vcenter?: number | null;
 }
 
 export interface LayoutScaleBarInstance {
@@ -264,7 +269,9 @@ export interface LayoutColorbarInstance {
   label_text: string;
   fontsize: number;
   tick_fontsize?: number;
+  font_family?: LayoutFontFamily;
   colormap?: string | null;
+  vcenter?: number | null;
   visible: boolean;
 }
 
@@ -276,6 +283,10 @@ export interface LayoutPanelTitleInstance {
   text: string;
   fontsize: number;
   visible: boolean;
+  font_family?: LayoutFontFamily;
+  halo?: boolean;
+  halo_color?: string;
+  halo_width?: number;
 }
 
 export type LayoutFontFamily = "auto" | "times" | "arial" | "song" | "hei" | "kai" | "mono";
@@ -294,6 +305,9 @@ export interface LayoutTextAnnotation {
   italic: boolean;
   align: LayoutTextAlign;
   bg_mode: LayoutTextBgMode;
+  halo?: boolean;
+  halo_color?: string;
+  halo_width?: number;
 }
 
 export interface LayoutShapeAnnotation {
@@ -420,6 +434,8 @@ export type RasterClassifyMethod = "continuous" | "unique" | "jenks" | "quantile
 export type VectorStyleMode = "single" | "unique" | "graduated" | "continuous" | "proportional";
 export type VectorClassifyMethod = "jenks" | "quantile" | "equal_interval" | "stddev" | "geometric";
 
+export type PointShape = "circle" | "square" | "triangle" | "diamond" | "star" | "cross";
+
 export interface LayerItem {
   id: string;
   path: string;
@@ -444,6 +460,11 @@ export interface LayerItem {
   band: number;
   bandCount: number;
   colormap: string;
+  vcenter?: number | null;
+  pointShape?: PointShape;
+  pointSize?: number;
+  pointStrokeColor?: string;
+  pointStrokeWidth?: number;
   classifyMethod?: RasterClassifyMethod;
   numClasses?: number;
   useColormapForExport?: boolean;
@@ -505,6 +526,11 @@ export interface LayerColormapPreference {
   name: string;
   band: number;
   colormap: string;
+  vcenter?: number | null;
+  pointShape?: PointShape;
+  pointSize?: number;
+  pointStrokeColor?: string;
+  pointStrokeWidth?: number;
   discrete: boolean;
   classify_method?: RasterClassifyMethod;
   num_classes?: number;

@@ -342,3 +342,57 @@ test("shape annotations, canvas presets, and keyboard nudge helpers work cleanly
   assert.equal(removed.elements.shape_annotations.length, 1);
   assert.equal(removed.elements.shape_annotations[0].id, "a1");
 });
+
+test("pointShape marker and raster vcenter pass through workspace_context", async () => {
+  const { useStudioStore } = await server.ssrLoadModule("/src/store/useStudioStore.ts");
+  useStudioStore.setState({
+    layers: [
+      {
+        id: "r1",
+        path: "/tmp/anom.tif",
+        name: "anom.tif",
+        kind: "raster",
+        role: "input",
+        visible: true,
+        opacity: 1,
+        color: "#0f766e",
+        styleField: null,
+        breaks: [],
+        palette: [],
+        band: 1,
+        bandCount: 1,
+        colormap: "vik",
+        vcenter: 0,
+        useColormapForExport: true,
+        bboxWgs84: null,
+        fullBboxWgs84: null,
+        fields: [],
+      },
+      {
+        id: "v1",
+        path: "/tmp/pts.geojson",
+        name: "pts.geojson",
+        kind: "vector",
+        role: "input",
+        visible: true,
+        opacity: 1,
+        color: "#d64541",
+        styleField: null,
+        breaks: [],
+        palette: [],
+        band: 1,
+        bandCount: 1,
+        colormap: "viridis",
+        pointShape: "triangle",
+        useStyleForExport: true,
+        bboxWgs84: null,
+        fullBboxWgs84: null,
+        fields: [],
+        geometryType: "Point",
+      },
+    ],
+  });
+  const ctx = useStudioStore.getState().buildWorkspaceContext();
+  assert.equal(ctx.layer_colormaps[0].vcenter, 0);
+  assert.equal(ctx.layer_styles[0].marker, "^");
+});

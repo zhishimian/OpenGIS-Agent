@@ -9,6 +9,81 @@ import { hillshadeTileUrl, missingBasemapProvider } from "../utils/basemap";
 export { missingBasemapProvider } from "../utils/basemap";
 import type { BasemapConfig, BasemapKind, GeoJsonFeatureCollection, LayerItem } from "../types/studio";
 
+function ensurePointShapeIcon(
+  map: maplibregl.Map,
+  shape: string,
+  fillColor: string,
+  strokeColor: string,
+  strokeWidth: number
+): string {
+  const safeFill = /^#[0-9a-fA-F]{3,6}$/.test(fillColor) ? fillColor : "#0f766e";
+  const safeStroke = /^#[0-9a-fA-F]{3,6}$/.test(strokeColor) ? strokeColor : "#ffffff";
+  const sw = Math.max(0, Math.min(3, strokeWidth));
+  const id = `ogis-pt-${shape}-${safeFill.slice(1)}-${safeStroke.slice(1)}-${sw}`;
+  if (map.hasImage(id)) return id;
+
+  const size = 32;
+  const c = size / 2;
+  const r = 11;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return id;
+
+  ctx.beginPath();
+  if (shape === "square") {
+    ctx.rect(c - r * 0.85, c - r * 0.85, r * 1.7, r * 1.7);
+  } else if (shape === "triangle") {
+    ctx.moveTo(c, c - r);
+    ctx.lineTo(c + r * 0.95, c + r * 0.85);
+    ctx.lineTo(c - r * 0.95, c + r * 0.85);
+    ctx.closePath();
+  } else if (shape === "diamond") {
+    ctx.moveTo(c, c - r);
+    ctx.lineTo(c + r * 0.85, c);
+    ctx.lineTo(c, c + r);
+    ctx.lineTo(c - r * 0.85, c);
+    ctx.closePath();
+  } else if (shape === "star") {
+    for (let i = 0; i < 10; i++) {
+      const ang = -Math.PI / 2 + (i * Math.PI) / 5;
+      const rad = i % 2 === 0 ? r : r * 0.45;
+      const px = c + Math.cos(ang) * rad;
+      const py = c + Math.sin(ang) * rad;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  } else if (shape === "cross") {
+    const t = r * 0.34;
+    ctx.moveTo(c - t, c - r);
+    ctx.lineTo(c + t, c - r);
+    ctx.lineTo(c + t, c - t);
+    ctx.lineTo(c + r, c - t);
+    ctx.lineTo(c + r, c + t);
+    ctx.lineTo(c + t, c + t);
+    ctx.lineTo(c + t, c + r);
+    ctx.lineTo(c - t, c + r);
+    ctx.lineTo(c - t, c + t);
+    ctx.lineTo(c - r, c + t);
+    ctx.lineTo(c - r, c - t);
+    ctx.lineTo(c - t, c - t);
+    ctx.closePath();
+  } else {
+    ctx.arc(c, c, r * 0.85, 0, Math.PI * 2);
+  }
+  ctx.fillStyle = safeFill;
+  ctx.fill();
+  if (sw > 0) {
+    ctx.strokeStyle = safeStroke;
+    ctx.lineWidth = sw * 1.8;
+    ctx.stroke();
+  }
+  map.addImage(id, ctx.getImageData(0, 0, size, size), { pixelRatio: 2 });
+  return id;
+}
+
 const esriVectorItems = {
   esri_street: "de26a3cf4cc9451298ea173c4b324736",
   esri_topo: "7dc6cea0b1764a1f9af2e679f642f0f5",
@@ -603,28 +678,64 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
           map.setPaintProperty(lineId, "line-width", lineWidth);
           map.setPaintProperty(lineId, "line-opacity", lyr.opacity);
         }
+        const ptShape = lyr.pointShape || "circle";
+        const ptSymId = `${ptId}-sym`;
+        const ptStrokeColor = lyr.pointStrokeColor || "#ffffff";
+        const ptStrokeWidth = lyr.pointStrokeWidth ?? 1.2;
+        const useSymbolShape = ptShape !== "circle";
+
         if (!map.getLayer(ptId)) {
           map.addLayer({
             id: ptId,
             type: "circle",
             source: srcId,
             filter: ["in", ["geometry-type"], ["literal", ["Point", "MultiPoint"]]],
-            layout: { visibility: vis },
+            layout: { visibility: useSymbolShape ? "none" : vis },
             paint: {
               "circle-color": fillColor,
               "circle-radius": ptRadius,
-              "circle-stroke-width": 1.2,
-              "circle-stroke-color": "#ffffff",
+              "circle-stroke-width": ptStrokeWidth,
+              "circle-stroke-color": ptStrokeColor,
               "circle-opacity": lyr.opacity,
             },
           });
         } else {
-          map.setLayoutProperty(ptId, "visibility", vis);
+          map.setLayoutProperty(ptId, "visibility", useSymbolShape ? "none" : vis);
           map.setPaintProperty(ptId, "circle-color", fillColor);
           map.setPaintProperty(ptId, "circle-radius", ptRadius);
+          map.setPaintProperty(ptId, "circle-stroke-width", ptStrokeWidth);
+          map.setPaintProperty(ptId, "circle-stroke-color", ptStrokeColor);
           map.setPaintProperty(ptId, "circle-opacity", lyr.opacity);
         }
-        drawOrderIds.push(fillId, lineId, ptId);
+
+        if (useSymbolShape) {
+          const iconId = ensurePointShapeIcon(map, ptShape, lyr.color, ptStrokeColor, ptStrokeWidth);
+          const iconScale = Math.max(0.3, (lyr.pointSize ?? 5) / 8);
+          if (!map.getLayer(ptSymId)) {
+            map.addLayer({
+              id: ptSymId,
+              type: "symbol",
+              source: srcId,
+              filter: ["in", ["geometry-type"], ["literal", ["Point", "MultiPoint"]]],
+              layout: {
+                visibility: vis,
+                "icon-image": iconId,
+                "icon-size": iconScale,
+                "icon-allow-overlap": true,
+              },
+              paint: { "icon-opacity": lyr.opacity },
+            });
+          } else {
+            map.setLayoutProperty(ptSymId, "visibility", vis);
+            map.setLayoutProperty(ptSymId, "icon-image", iconId);
+            map.setLayoutProperty(ptSymId, "icon-size", iconScale);
+            map.setPaintProperty(ptSymId, "icon-opacity", lyr.opacity);
+          }
+          drawOrderIds.push(fillId, lineId, ptId, ptSymId);
+        } else {
+          if (map.getLayer(ptSymId)) map.setLayoutProperty(ptSymId, "visibility", "none");
+          drawOrderIds.push(fillId, lineId, ptId);
+        }
       } else if (lyr.kind === "raster" && lyr.rasterUrl && isValidWgs84Bbox(lyr.rasterBounds)) {
         const [w, s, e, n] = lyr.rasterBounds;
         const coords: [[number, number], [number, number], [number, number], [number, number]] = [

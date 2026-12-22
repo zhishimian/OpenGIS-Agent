@@ -69,6 +69,50 @@ def _clamp01(value: float) -> float:
     return max(0.0, min(1.0, float(value)))
 
 
+def _apply_text_font_and_halo(text_obj: Any, spec_dict: dict[str, Any]) -> None:
+    """Apply optional font_family fallback list and halo stroke path_effects to a Matplotlib Text artist."""
+    fam_key = spec_dict.get("font_family")
+    if isinstance(fam_key, str) and fam_key.strip():
+        fam_list = _FONT_FAMILY_FALLBACKS.get(fam_key.strip().lower(), _FONT_FAMILY_FALLBACKS["auto"])
+        try:
+            text_obj.set_fontfamily(fam_list)
+        except Exception:
+            pass
+    if "halo" in spec_dict:
+        if bool(spec_dict.get("halo")):
+            from matplotlib import patheffects as _pe
+
+            hc = str(spec_dict.get("halo_color") or "#ffffff").strip() or "#ffffff"
+            hw_raw = spec_dict.get("halo_width", 2.4)
+            hw = max(0.5, min(6.0, float(hw_raw))) if isinstance(hw_raw, (int, float)) and not isinstance(hw_raw, bool) else 2.4
+            text_obj.set_path_effects([_pe.withStroke(linewidth=hw, foreground=hc), _pe.Normal()])
+        else:
+            text_obj.set_path_effects([])
+
+
+def _apply_vcenter_norm(mappable: Any, vcenter: Any) -> bool:
+    """Apply symmetric Normalize(eff_vc - R, eff_vc + R) to a mappable around vcenter (or auto 0 if spanning 0)."""
+    from matplotlib.colors import Normalize
+
+    vmin, vmax = mappable.get_clim()
+    if vmin is None or vmax is None:
+        return False
+    vmin_f, vmax_f = float(vmin), float(vmax)
+    if not (math.isfinite(vmin_f) and math.isfinite(vmax_f)):
+        return False
+
+    if isinstance(vcenter, (int, float)) and not isinstance(vcenter, bool) and math.isfinite(float(vcenter)):
+        eff_vc = float(vcenter)
+    elif vmin_f < 0.0 < vmax_f:
+        eff_vc = 0.0
+    else:
+        return False
+
+    radius = max(abs(vmin_f - eff_vc), abs(vmax_f - eff_vc), 1e-12)
+    mappable.set_norm(Normalize(vmin=eff_vc - radius, vmax=eff_vc + radius))
+    return True
+
+
 def _resolve_layout_cmap(name: str) -> Any | None:
     """Resolve a colormap name across qualitative, sequential, diverging, and matplotlib colormaps."""
     raw = (name or "").strip()
@@ -381,6 +425,14 @@ def _validate_text_annotations(raw_list: Any, *, field_name: str = "elements.tex
             "italic": bool(item.get("italic", False)),
             "align": align,
             "bg_mode": bg_mode,
+            "halo": bool(item.get("halo", False)),
+            "halo_color": str(item.get("halo_color") or "#ffffff").strip() or "#ffffff",
+            "halo_width": round(
+                max(0.5, min(6.0, float(item.get("halo_width", 2.4))))
+                if isinstance(item.get("halo_width"), (int, float)) and not isinstance(item.get("halo_width"), bool)
+                else 2.4,
+                2,
+            ),
         })
     return out
 
@@ -1051,6 +1103,7 @@ def _apply_reposition_panel_title(
             title_artist.set_fontsize(t_fs)
             title_artist.set_position((cx, cy))
             title_artist.set_visible(t_vis)
+            _apply_text_font_and_halo(title_artist, t_spec)
         else:
             title_artist.set_visible(False)
             new_txt = figure.text(
@@ -1067,6 +1120,7 @@ def _apply_reposition_panel_title(
                 gid=f"panel_title_override:{panel_id}",
             )
             new_txt.set_transform(figure.transFigure)
+            _apply_text_font_and_halo(new_txt, t_spec)
     else:
         title_artist.set_visible(t_vis)
         if t_text != "" or t_init.get("text"):
@@ -1076,6 +1130,7 @@ def _apply_reposition_panel_title(
             cx = 0.5 * (float(t_bbox[0]) + float(t_bbox[2]))
             cy = 0.5 * (float(t_bbox[1]) + float(t_bbox[3]))
             title_artist.set_position((cx, cy))
+        _apply_text_font_and_halo(title_artist, t_spec)
 
 
 def apply_layout_overrides_to_figure(
@@ -1212,6 +1267,7 @@ def apply_layout_overrides_to_figure(
                 title_artist.set_transform(figure.transFigure)
                 title_artist.set_position((tx, ty))
                 title_artist.set_va("center")
+            _apply_text_font_and_halo(title_artist, t_spec)
 
     # 3. panel_titles overrides
     pt_specs = elems.get("panel_titles") or []
@@ -1262,32 +1318,50 @@ def apply_layout_overrides_to_figure(
                         lbl_artist.set_text(new_lbl)
                 if "fontsize" in c_spec:
                     lbl_artist.set_fontsize(float(c_spec["fontsize"]))
+                _apply_text_font_and_halo(lbl_artist, c_spec)
             elif "fontsize" in c_spec:
                 for txt in cax.texts:
                     txt.set_fontsize(float(c_spec["fontsize"]))
+            if isinstance(c_spec.get("font_family"), str) and c_spec["font_family"].strip():
+                fam_list = _FONT_FAMILY_FALLBACKS.get(c_spec["font_family"].strip().lower(), _FONT_FAMILY_FALLBACKS["auto"])
+                for t in list(cax.get_xticklabels()) + list(cax.get_yticklabels()):
+                    try:
+                        t.set_fontfamily(fam_list)
+                    except Exception:
+                        pass
             cb_tfs = c_spec.get("tick_fontsize")
             if isinstance(cb_tfs, (int, float)) and not isinstance(cb_tfs, bool) and float(cb_tfs) > 0:
                 cax.tick_params(labelsize=float(cb_tfs))
             cb_cmap_name = c_spec.get("colormap")
-            if isinstance(cb_cmap_name, str) and cb_cmap_name.strip():
-                new_cb_cmap = _resolve_layout_cmap(cb_cmap_name.strip())
-                if new_cb_cmap is not None:
-                    cb_obj = getattr(cax, "_colorbar", None)
-                    if cb_obj is None:
-                        for _, p_obj in assigned_panels:
-                            for mp in list(p_obj.axes.images) + list(p_obj.axes.collections):
-                                candidate_cb = getattr(mp, "colorbar", None)
-                                if candidate_cb is not None and getattr(candidate_cb, "ax", None) is cax:
-                                    cb_obj = candidate_cb
-                                    break
-                            if cb_obj is not None:
+            cb_vc = c_spec.get("vcenter")
+            if (isinstance(cb_cmap_name, str) and cb_cmap_name.strip()) or isinstance(cb_vc, (int, float)):
+                cb_obj = getattr(cax, "_colorbar", None)
+                if cb_obj is None:
+                    for _, p_obj in assigned_panels:
+                        for mp in list(p_obj.axes.images) + list(p_obj.axes.collections):
+                            candidate_cb = getattr(mp, "colorbar", None)
+                            if candidate_cb is not None and getattr(candidate_cb, "ax", None) is cax:
+                                cb_obj = candidate_cb
                                 break
-                    if cb_obj is not None and getattr(cb_obj, "mappable", None) is not None:
+                        if cb_obj is not None:
+                            break
+                if cb_obj is not None and getattr(cb_obj, "mappable", None) is not None:
+                    if isinstance(cb_cmap_name, str) and cb_cmap_name.strip():
+                        new_cb_cmap = _resolve_layout_cmap(cb_cmap_name.strip())
+                        if new_cb_cmap is not None:
+                            try:
+                                cb_obj.mappable.set_cmap(new_cb_cmap)
+                            except Exception:
+                                pass
+                    if isinstance(cb_vc, (int, float)) and not isinstance(cb_vc, bool):
                         try:
-                            cb_obj.mappable.set_cmap(new_cb_cmap)
-                            cb_obj.update_normal(cb_obj.mappable)
+                            _apply_vcenter_norm(cb_obj.mappable, cb_vc)
                         except Exception:
                             pass
+                    try:
+                        cb_obj.update_normal(cb_obj.mappable)
+                    except Exception:
+                        pass
 
     # 5. legends overrides (per-instance array preferred; fallback to legacy singleton if edited or array empty)
     try:
@@ -1537,7 +1611,7 @@ def apply_layout_overrides_to_figure(
             if ann.get("bg_mode") == "white_soft"
             else None
         )
-        figure.text(
+        txt_obj = figure.text(
             tx,
             ty,
             txt,
@@ -1552,6 +1626,7 @@ def apply_layout_overrides_to_figure(
             gid=f"{_TEXT_ANNOTATION_GID_PREFIX}{ann.get('id', 'text')}",
             bbox=bbox_kw,
         )
+        _apply_text_font_and_halo(txt_obj, ann)
 
     # Render manual shape_annotations idempotently (clear prior gid prefix first)
     for p in list(figure.patches):

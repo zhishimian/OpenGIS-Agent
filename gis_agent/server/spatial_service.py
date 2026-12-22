@@ -840,6 +840,7 @@ class SpatialService:
         p_high: float = 98.0,
         classify_method: str | None = None,
         num_classes: int | None = None,
+        vcenter: float | None = None,
     ) -> dict[str, Any]:
         import matplotlib
         import numpy as np
@@ -851,10 +852,11 @@ class SpatialService:
         size = st.st_size if st else 0
         norm_method = (classify_method or "").strip().lower() or None
         eff_classes = max(2, min(int(num_classes), 12)) if num_classes is not None else None
+        eff_vcenter = float(vcenter) if (vcenter is not None and math.isfinite(float(vcenter))) else None
 
         data_sig = f"{authorized_uri}|{mtime_ns}|{size}|{bbox}|{width}x{height}|{band}"
         data_key = hashlib.sha256(data_sig.encode("utf-8")).hexdigest()
-        png_sig = f"{data_sig}|{colormap}|{p_low}-{p_high}|{norm_method}|{eff_classes}"
+        png_sig = f"{data_sig}|{colormap}|{p_low}-{p_high}|{norm_method}|{eff_classes}|{eff_vcenter}"
         cache_key = hashlib.sha256(png_sig.encode("utf-8")).hexdigest()
 
         if cached := self._cache_get(cache_key):
@@ -943,17 +945,26 @@ class SpatialService:
                     )
 
                     def _resolve_any_cmap(name: str):
-                        if name in QUALITATIVE_PALETTES:
-                            return mcolors.ListedColormap(list(QUALITATIVE_PALETTES[name])), True
+                        rev = name.endswith("_r") and len(name) > 2
+                        base = name[:-2] if rev else name
+                        if base in QUALITATIVE_PALETTES:
+                            cols = list(QUALITATIVE_PALETTES[base])
+                            if rev:
+                                cols = list(reversed(cols))
+                            return mcolors.ListedColormap(cols, name=name), True, base
                         if name in matplotlib.colormaps:
-                            return matplotlib.colormaps[name], False
+                            return matplotlib.colormaps[name], False, base
+                        if base in matplotlib.colormaps:
+                            c = matplotlib.colormaps[base]
+                            return (c.reversed() if rev and hasattr(c, "reversed") else c), False, base
                         try:
-                            kind_p = "diverging" if name in DIVERGING_PALETTES else "sequential"
-                            return get_scientific_cmap(kind_p, name), False
+                            kind_p = "diverging" if base in DIVERGING_PALETTES else "sequential"
+                            return get_scientific_cmap(kind_p, base, reverse=rev), False, base
                         except Exception:
-                            return matplotlib.colormaps["viridis"], False
+                            c = matplotlib.colormaps["viridis"]
+                            return (c.reversed() if rev and hasattr(c, "reversed") else c), False, base
 
-                    cmap, is_qualitative = _resolve_any_cmap(colormap)
+                    cmap, is_qualitative, base_cmap_name = _resolve_any_cmap(colormap)
                     active_method = norm_method
                     if active_method is None:
                         active_method = "auto_discrete" if is_qualitative else "continuous"
@@ -965,7 +976,7 @@ class SpatialService:
 
                     if active_method in {"unique", "auto_discrete"}:
                         colors_list = (
-                            list(QUALITATIVE_PALETTES[colormap])
+                            list(cmap.colors)
                             if is_qualitative
                             else [mcolors.to_hex(c) for c in cmap(np.linspace(0.0, 1.0, eff_classes or 8))]
                         )
@@ -1017,11 +1028,11 @@ class SpatialService:
                         rgba[:, :, 3] = np.where(valid, 1.0, 0.0)
                         rgba_u8 = np.clip(rgba * 255.0, 0, 255).astype(np.uint8)
                     elif active_method in {"jenks", "quantile", "equal_interval", "stddev"}:
-                        k_cls = eff_classes or (len(QUALITATIVE_PALETTES[colormap]) if is_qualitative else 5)
+                        k_cls = eff_classes or (len(cmap.colors) if is_qualitative else 5)
                         edges = _compute_classification_breaks(raw_vals, active_method, k_cls)
                         actual_k = max(1, len(edges) - 1)
                         if is_qualitative:
-                            q_cols = list(QUALITATIVE_PALETTES[colormap])
+                            q_cols = list(cmap.colors)
                             cls_rgba = np.asarray(
                                 [mcolors.to_rgba(q_cols[i % len(q_cols)]) for i in range(actual_k)],
                                 dtype=np.float32,
@@ -1050,8 +1061,22 @@ class SpatialService:
                         lo, hi = _percentiles(raw_vals)
                         if not math.isfinite(hi - lo) or hi <= lo:
                             lo, hi = dmin, dmax
-                        span = (hi - lo) if hi > lo else 1.0
-                        norm = np.clip((np.where(valid, arr, lo) - lo) / span, 0.0, 1.0)
+                        vals_safe = np.where(valid, arr, lo)
+                        is_div_cmap = base_cmap_name in DIVERGING_PALETTES or base_cmap_name in {
+                            "RdYlBu", "RdBu", "RdYlGn", "PiYG", "BrBG", "coolwarm", "Spectral", "bwr", "seismic", "PRGn", "PuOr",
+                        }
+                        if eff_vcenter is not None:
+                            active_vc: float | None = eff_vcenter
+                        elif is_div_cmap and lo < 0.0 < hi:
+                            active_vc = 0.0
+                        else:
+                            active_vc = None
+                        if active_vc is not None:
+                            radius = max(abs(lo - active_vc), abs(hi - active_vc), 1e-12)
+                            norm = np.clip((vals_safe - (active_vc - radius)) / (2.0 * radius), 0.0, 1.0)
+                        else:
+                            span = (hi - lo) if hi > lo else 1.0
+                            norm = np.clip((vals_safe - lo) / span, 0.0, 1.0)
                         rgba = cmap(norm)
                         rgba[:, :, 3] = np.where(valid, 1.0, 0.0)
                         rgba_u8 = np.clip(rgba * 255.0, 0, 255).astype(np.uint8)
@@ -1060,6 +1085,7 @@ class SpatialService:
                             "max": round(dmax, 6),
                             "vmin": round(lo, 6),
                             "vmax": round(hi, 6),
+                            "vcenter": round(active_vc, 6) if active_vc is not None else None,
                             "mode": "single",
                             "classify_method": "continuous",
                         }
@@ -1191,6 +1217,7 @@ class SpatialService:
         stats_field: str | None = None,
         classify_method: str | None = None,
         num_classes: int | None = None,
+        vcenter: float | None = None,
     ) -> dict[str, Any]:
         import numpy as np
         import pandas as pd

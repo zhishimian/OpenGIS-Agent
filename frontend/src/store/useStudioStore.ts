@@ -193,6 +193,11 @@ interface StudioState {
     numClasses?: number
   ) => void;
   setLayerUseColormapForExport: (id: string, enabled: boolean) => void;
+  setLayerVcenter: (id: string, vcenter: number | null) => void;
+  setLayerPointStyle: (
+    id: string,
+    patch: { pointShape?: LayerItem["pointShape"]; pointSize?: number; pointStrokeColor?: string; pointStrokeWidth?: number }
+  ) => void;
   toggleLayerSelectedForContext: (path: string) => void;
   setActiveLayerId: (id: string | null) => void;
   setActiveTab: (tab: WorkspaceTab) => void;
@@ -1204,6 +1209,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
             classify_method: nextMethod,
             num_classes:
               nextMethod && !["continuous", "unique"].includes(nextMethod) ? nextClasses : undefined,
+            vcenter:
+              l.vcenter !== null && l.vcenter !== undefined && Number.isFinite(l.vcenter)
+                ? l.vcenter
+                : undefined,
             width: 1024,
             height: 1024,
             _ts: Date.now(),
@@ -1214,6 +1223,37 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     scheduleSessionLayersSave(get().activeSessionId, () => get().layers);
   },
 
+  setLayerVcenter: (id, vcenter) => {
+    set((s) => ({
+      layers: s.layers.map((l) => {
+        if (l.id !== id) return l;
+        const validVc = vcenter !== null && vcenter !== undefined && Number.isFinite(vcenter) ? vcenter : null;
+        return {
+          ...l,
+          vcenter: validVc,
+          rasterUrl: buildAuthedUrl("/api/spatial/raster/preview", {
+            path: l.path,
+            band: l.band,
+            colormap: l.colormap,
+            classify_method: l.classifyMethod,
+            num_classes:
+              l.classifyMethod && !["continuous", "unique"].includes(l.classifyMethod) ? l.numClasses ?? 5 : undefined,
+            vcenter: validVc !== null ? validVc : undefined,
+            width: 1024,
+            height: 1024,
+            _ts: Date.now(),
+          }),
+        };
+      }),
+    }));
+    scheduleSessionLayersSave(get().activeSessionId, () => get().layers, () => get().activeCrs);
+  },
+  setLayerPointStyle: (id, patch) => {
+    set((s) => ({
+      layers: s.layers.map((l) => (l.id === id ? { ...l, ...patch } : l)),
+    }));
+    scheduleSessionLayersSave(get().activeSessionId, () => get().layers, () => get().activeCrs);
+  },
   setLayerUseColormapForExport: (id, enabled) => {
     set((s) => ({
       layers: s.layers.map((l) => (l.id === id ? { ...l, useColormapForExport: enabled } : l)),
@@ -1359,6 +1399,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         ...(l.classifyMethod && !["continuous", "unique"].includes(l.classifyMethod)
           ? { num_classes: l.numClasses ?? 5 }
           : {}),
+        ...(typeof l.vcenter === "number" && Number.isFinite(l.vcenter) ? { vcenter: l.vcenter } : {}),
       }));
     const layer_styles: LayerStylePreference[] = s.layers
       .filter((l) => l.kind === "vector" && l.useStyleForExport === true)
@@ -1372,6 +1413,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           ...(mode === "graduated" && l.vectorClassifyMethod ? { classify_method: l.vectorClassifyMethod } : {}),
           ...(mode === "graduated" ? { num_classes: l.vectorNumClasses ?? 5 } : {}),
           ...(mode !== "single" && l.vectorColormap ? { colormap: l.vectorColormap } : {}),
+          ...(l.pointShape && l.pointShape !== "circle"
+            ? { marker: { circle: "o", square: "s", triangle: "^", diamond: "D", star: "*", cross: "P" }[l.pointShape] }
+            : {}),
           color: l.color,
         };
       });

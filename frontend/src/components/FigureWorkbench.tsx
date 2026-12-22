@@ -59,7 +59,13 @@ import {
   type LayoutHistoryState,
 } from "../utils/layoutCoords";
 import { NORTH_STYLE_OPTIONS, SCALE_STYLE_OPTIONS } from "../utils/cartographyOptions";
-import { CONTINUOUS_RASTER_RAMPS, DISCRETE_RASTER_RAMPS, getContinuousCss, getDiscreteColors } from "../utils/rasterPalettes";
+import {
+  CONTINUOUS_RASTER_RAMPS,
+  DISCRETE_RASTER_RAMPS,
+  getContinuousCss,
+  getDiscreteColors,
+  stripCmapReverse,
+} from "../utils/rasterPalettes";
 import { LayoutEditorOverlay } from "./LayoutEditorOverlay";
 
 function formatSavedAt(iso: string): string {
@@ -964,6 +970,70 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
                     className="w-full h-7 px-2 border border-[#dfded8] rounded bg-white text-[#181817] focus:outline-none focus:border-[#b52a24]"
                   />
                 </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] text-[#86847c]">字体</label>
+                  <select
+                    aria-label="主标题字体"
+                    value={elems.title.font_family || "auto"}
+                    onChange={(e) => {
+                      const next = cloneSpec(activeSpec);
+                      next.elements.title.font_family = e.target.value as LayoutFontFamily;
+                      applySpecChange(next);
+                    }}
+                    className="w-full h-7 px-1.5 border border-[#dfded8] rounded bg-white text-[#181817]"
+                  >
+                    {FONT_FAMILY_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 text-[11px] cursor-pointer shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(elems.title.halo)}
+                      onChange={(e) => {
+                        const next = cloneSpec(activeSpec);
+                        next.elements.title.halo = e.target.checked;
+                        applySpecChange(next);
+                      }}
+                      className="accent-[#0f766e]"
+                    />
+                    文字晕圈 (Halo)
+                  </label>
+                  {elems.title.halo && (
+                    <>
+                      <input
+                        type="color"
+                        value={elems.title.halo_color || "#ffffff"}
+                        onChange={(e) => {
+                          const next = cloneSpec(activeSpec);
+                          next.elements.title.halo_color = e.target.value;
+                          applySpecChange(next);
+                        }}
+                        className="w-6 h-6 p-0.5 border border-[#dfded8] rounded bg-white cursor-pointer"
+                      />
+                      <input
+                        type="number"
+                        min={0.5}
+                        max={6}
+                        step={0.2}
+                        value={elems.title.halo_width ?? 2.4}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          if (Number.isFinite(v) && v >= 0.5 && v <= 6) {
+                            const next = cloneSpec(activeSpec);
+                            next.elements.title.halo_width = v;
+                            applySpecChange(next);
+                          }
+                        }}
+                        className="w-14 h-6 px-1 border border-[#dfded8] rounded bg-white text-[11px] tabular"
+                      />
+                    </>
+                  )}
+                </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div className="space-y-1">
                     <label className="block text-[11px] text-[#86847c]">字号 (pt)</label>
@@ -1261,6 +1331,41 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
                     </select>
                   </div>
                 </div>
+                <div className="flex items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 text-[11px] cursor-pointer shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(curTextAnn.halo)}
+                      onChange={(e) => applySpecChange(updateTextAnnotation(activeSpec, curTextAnn.id, { halo: e.target.checked }))}
+                      className="accent-[#0f766e]"
+                    />
+                    文字晕圈 (Halo)
+                  </label>
+                  {curTextAnn.halo && (
+                    <>
+                      <input
+                        type="color"
+                        value={curTextAnn.halo_color || "#ffffff"}
+                        onChange={(e) => applySpecChange(updateTextAnnotation(activeSpec, curTextAnn.id, { halo_color: e.target.value }))}
+                        className="w-6 h-6 p-0.5 border border-[#dfded8] rounded bg-white cursor-pointer"
+                      />
+                      <input
+                        type="number"
+                        min={0.5}
+                        max={6}
+                        step={0.2}
+                        value={curTextAnn.halo_width ?? 2.4}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          if (Number.isFinite(v) && v >= 0.5 && v <= 6) {
+                            applySpecChange(updateTextAnnotation(activeSpec, curTextAnn.id, { halo_width: v }));
+                          }
+                        }}
+                        className="w-14 h-6 px-1 border border-[#dfded8] rounded bg-white text-[11px] tabular"
+                      />
+                    </>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => {
@@ -1276,6 +1381,74 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
 
             {curPanelTitle && (
               <>
+                <div className="space-y-1">
+                  <label className="block text-[11px] text-[#86847c]">子图标题字体</label>
+                  <select
+                    aria-label="子图标题字体"
+                    value={curPanelTitle.font_family || "auto"}
+                    onChange={(e) => {
+                      const next = cloneSpec(activeSpec);
+                      const target = next.elements.panel_titles?.find((x) => x.id === curPanelTitle.id);
+                      if (target) target.font_family = e.target.value as LayoutFontFamily;
+                      applySpecChange(next);
+                    }}
+                    className="w-full h-7 px-1.5 border border-[#dfded8] rounded bg-white text-[#181817]"
+                  >
+                    {FONT_FAMILY_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 text-[11px] cursor-pointer shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(curPanelTitle.halo)}
+                      onChange={(e) => {
+                        const next = cloneSpec(activeSpec);
+                        const target = next.elements.panel_titles?.find((x) => x.id === curPanelTitle.id);
+                        if (target) target.halo = e.target.checked;
+                        applySpecChange(next);
+                      }}
+                      className="accent-[#0f766e]"
+                    />
+                    文字晕圈 (Halo)
+                  </label>
+                  {curPanelTitle.halo && (
+                    <>
+                      <input
+                        type="color"
+                        value={curPanelTitle.halo_color || "#ffffff"}
+                        onChange={(e) => {
+                          const next = cloneSpec(activeSpec);
+                          const target = next.elements.panel_titles?.find((x) => x.id === curPanelTitle.id);
+                          if (target) target.halo_color = e.target.value;
+                          applySpecChange(next);
+                        }}
+                        className="w-6 h-6 p-0.5 border border-[#dfded8] rounded bg-white cursor-pointer"
+                      />
+                      <input
+                        type="number"
+                        min={0.5}
+                        max={6}
+                        step={0.2}
+                        value={curPanelTitle.halo_width ?? 2.4}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          if (Number.isFinite(v) && v >= 0.5 && v <= 6) {
+                            const next = cloneSpec(activeSpec);
+                            const target = next.elements.panel_titles?.find((x) => x.id === curPanelTitle.id);
+                            if (target) target.halo_width = v;
+                            applySpecChange(next);
+                          }
+                        }}
+                        className="w-14 h-6 px-1 border border-[#dfded8] rounded bg-white text-[11px] tabular"
+                      />
+                    </>
+                  )}
+                </div>
                 <div className="space-y-1">
                   <label className="block text-[11px] text-[#86847c]">子图标题文字</label>
                   <input
@@ -1578,6 +1751,51 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
 
             {curColorbarInst && (
               <>
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-[#86847c]">字体</label>
+                    <select
+                      aria-label="色条字体"
+                      value={curColorbarInst.font_family || "auto"}
+                      onChange={(e) => {
+                        const next = cloneSpec(activeSpec);
+                        const target = next.elements.colorbars?.find((x) => x.id === curColorbarInst.id);
+                        if (target) target.font_family = e.target.value as LayoutFontFamily;
+                        applySpecChange(next);
+                      }}
+                      className="w-full h-7 px-1.5 border border-[#dfded8] rounded bg-white text-[#181817]"
+                    >
+                      {FONT_FAMILY_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-[#86847c]">中心值 (vcenter)</label>
+                    <input
+                      type="number"
+                      step="any"
+                      placeholder="自动"
+                      value={curColorbarInst.vcenter ?? ""}
+                      onChange={(e) => {
+                        const raw = e.target.value.trim();
+                        const next = cloneSpec(activeSpec);
+                        const target = next.elements.colorbars?.find((x) => x.id === curColorbarInst.id);
+                        if (target) {
+                          if (!raw) target.vcenter = null;
+                          else {
+                            const v = Number(raw);
+                            if (Number.isFinite(v)) target.vcenter = v;
+                          }
+                        }
+                        applySpecChange(next);
+                      }}
+                      className="w-full h-7 px-1.5 border border-[#dfded8] rounded bg-white text-[#181817] tabular"
+                    />
+                  </div>
+                </div>
                 <div className="space-y-1">
                   <label className="block text-[11px] text-[#86847c]">色条标签</label>
                   <input
@@ -1643,20 +1861,42 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
                   </button>
                   {panelCmapOpen && (
                     <div className="p-2 border-t border-[#ecebe6] space-y-1.5 max-h-48 overflow-y-auto">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const next = cloneSpec(activeSpec);
-                          const target = next.elements.colorbars?.find((x) => x.id === curColorbarInst.id);
-                          if (target) target.colormap = null;
-                          applySpecChange(next);
-                        }}
-                        className={`w-full px-2 py-1 rounded text-[10.5px] border text-left cursor-pointer ${
-                          !curColorbarInst.colormap ? "border-[#0f766e] bg-[#eaf5f3] text-[#0f766e] font-medium" : "border-[#dfded8] bg-white hover:bg-[#f4f4f1]"
-                        }`}
-                      >
-                        保持原配色
-                      </button>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = cloneSpec(activeSpec);
+                            const target = next.elements.colorbars?.find((x) => x.id === curColorbarInst.id);
+                            if (target) target.colormap = null;
+                            applySpecChange(next);
+                          }}
+                          className={`flex-1 px-2 py-1 rounded text-[10.5px] border text-left cursor-pointer ${
+                            !curColorbarInst.colormap ? "border-[#0f766e] bg-[#eaf5f3] text-[#0f766e] font-medium" : "border-[#dfded8] bg-white hover:bg-[#f4f4f1]"
+                          }`}
+                        >
+                          保持原配色
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!curColorbarInst.colormap}
+                          aria-pressed={Boolean(curColorbarInst.colormap && stripCmapReverse(curColorbarInst.colormap).reversed)}
+                          onClick={() => {
+                            if (!curColorbarInst.colormap) return;
+                            const { base, reversed } = stripCmapReverse(curColorbarInst.colormap);
+                            const next = cloneSpec(activeSpec);
+                            const target = next.elements.colorbars?.find((x) => x.id === curColorbarInst.id);
+                            if (target) target.colormap = reversed ? base : `${base}_r`;
+                            applySpecChange(next);
+                          }}
+                          className={`px-2 py-1 rounded text-[10.5px] border cursor-pointer disabled:opacity-40 ${
+                            curColorbarInst.colormap && stripCmapReverse(curColorbarInst.colormap).reversed
+                              ? "border-[#0f766e] bg-[#eaf5f3] text-[#0f766e] font-medium"
+                              : "border-[#dfded8] bg-white hover:bg-[#f4f4f1]"
+                          }`}
+                        >
+                          反转
+                        </button>
+                      </div>
                       <div className="grid grid-cols-2 gap-1">
                         {[...CONTINUOUS_RASTER_RAMPS, ...DISCRETE_RASTER_RAMPS].map((r) => {
                           const isSel = curColorbarInst.colormap === r.id;

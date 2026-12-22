@@ -9,6 +9,7 @@ import {
   RAMP_CATEGORY_TABS,
   RASTER_CLASSIFY_METHODS,
   isDiscreteColormap,
+  stripCmapReverse,
   type RampCategory,
 } from "../utils/rasterPalettes";
 import {
@@ -43,6 +44,7 @@ function PalettePicker({
   onPick: (id: string) => void;
 }) {
   const [catTab, setCatTab] = useState<"all" | RampCategory>(initialTab);
+  const { base: activeBase, reversed: isReversed } = stripCmapReverse(activeId);
   const tabs = allowQualitative ? RAMP_CATEGORY_TABS : RAMP_CATEGORY_TABS.filter((t) => t.id !== "qualitative");
   const continuousGroups = CATEGORY_GROUP_META.filter((g) => catTab === "all" || catTab === g.id)
     .map((g) => ({
@@ -54,24 +56,39 @@ function PalettePicker({
 
   return (
     <div className="space-y-2">
-      <div className="flex flex-wrap gap-1">
-        {tabs.map((tab) => {
-          const active = catTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setCatTab(tab.id)}
-              className={`px-2 py-0.5 rounded text-[11px] border cursor-pointer transition-colors ${
-                active
-                  ? "bg-[#0f766e] border-[#0f766e] text-white font-medium"
-                  : "bg-white border-[#d8e0dc] text-[#4b5b63] hover:bg-[#f2f6f5]"
-              }`}
-            >
-              {tab.label}
-            </button>
-          );
-        })}
+      <div className="flex items-center justify-between gap-1">
+        <div className="flex flex-wrap gap-1">
+          {tabs.map((tab) => {
+            const active = catTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setCatTab(tab.id)}
+                className={`px-2 py-0.5 rounded text-[11px] border cursor-pointer transition-colors ${
+                  active
+                    ? "bg-[#0f766e] border-[#0f766e] text-white font-medium"
+                    : "bg-white border-[#d8e0dc] text-[#4b5b63] hover:bg-[#f2f6f5]"
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+        <button
+          type="button"
+          aria-pressed={isReversed}
+          title="反转当前色带顺序（追加或移除 _r）"
+          onClick={() => onPick(isReversed ? activeBase : `${activeBase}_r`)}
+          className={`px-2 py-0.5 rounded text-[11px] border shrink-0 cursor-pointer transition-colors ${
+            isReversed
+              ? "bg-[#eaf5f3] border-[#0f766e] text-[#0f766e] font-medium"
+              : "bg-white border-[#d8e0dc] text-[#4b5b63] hover:bg-[#f2f6f5]"
+          }`}
+        >
+          反转
+        </button>
       </div>
 
       <div className="max-h-60 overflow-y-auto space-y-3 pr-0.5">
@@ -80,12 +97,13 @@ function PalettePicker({
             <div className="text-[11px] font-medium text-[#6c7b82]">{group.label}</div>
             <div className="space-y-1">
               {group.ramps.map((r) => {
-                const active = activeId === r.id;
+                const active = activeBase === r.id;
+                const displayId = isReversed ? `${r.id}_r` : r.id;
                 return (
                   <button
                     key={r.id}
                     type="button"
-                    onClick={() => onPick(r.id)}
+                    onClick={() => onPick(displayId)}
                     className={`w-full flex items-center gap-2 p-1.5 rounded border cursor-pointer ${
                       active ? "bg-[#eaf5f3] border-[#99d5cd]" : "border-transparent hover:bg-[#f8faf9]"
                     }`}
@@ -134,6 +152,7 @@ function PalettePicker({
 export function VectorSymbologySection({
   layer,
   onSetColor,
+  onSetPointStyle,
   onUpdateVectorStyle,
   onSetVectorColormap,
   onToggleExport,
@@ -153,8 +172,16 @@ export function VectorSymbologySection({
     | "vectorRange"
     | "vectorColormap"
     | "useStyleForExport"
+    | "pointShape"
+    | "pointSize"
+    | "pointStrokeColor"
+    | "pointStrokeWidth"
   >;
   onSetColor: (id: string, color: string) => void;
+  onSetPointStyle?: (
+    id: string,
+    patch: { pointShape?: LayerItem["pointShape"]; pointSize?: number; pointStrokeColor?: string; pointStrokeWidth?: number }
+  ) => void;
   onUpdateVectorStyle: (
     id: string,
     patch: {
@@ -247,6 +274,64 @@ export function VectorSymbologySection({
                 className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
               />
             </label>
+          </div>
+        </div>
+      )}
+
+      {gtype.includes("point") && onSetPointStyle && (
+        <div className="p-2 rounded border border-[#e7ece9] bg-[#f8faf9] space-y-1.5 text-[11px]">
+          <div className="font-medium text-[#4b5b63]">点样式</div>
+          <div className="grid grid-cols-2 gap-1.5">
+            <select
+              aria-label="点形状"
+              value={layer.pointShape || "circle"}
+              onChange={(e) => onSetPointStyle(layer.id, { pointShape: e.target.value as LayerItem["pointShape"] })}
+              className="h-7 px-1.5 rounded border border-[#d8e0dc] bg-white"
+            >
+              <option value="circle">圆形</option>
+              <option value="square">方形</option>
+              <option value="triangle">三角形</option>
+              <option value="diamond">菱形</option>
+              <option value="star">星形</option>
+              <option value="cross">十字</option>
+            </select>
+            <input
+              type="number"
+              aria-label="点大小"
+              min={2}
+              max={18}
+              step={0.5}
+              value={layer.pointSize ?? 5}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                if (Number.isFinite(v) && v >= 2 && v <= 18) onSetPointStyle(layer.id, { pointSize: v });
+              }}
+              className="h-7 px-1.5 rounded border border-[#d8e0dc] bg-white tabular"
+              title="点大小 (2~18)"
+            />
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="text-[#6c7b82] shrink-0">描边</span>
+            <input
+              type="color"
+              aria-label="点描边色"
+              value={layer.pointStrokeColor || "#ffffff"}
+              onChange={(e) => onSetPointStyle(layer.id, { pointStrokeColor: e.target.value })}
+              className="w-6 h-6 p-0.5 rounded border border-[#d8e0dc] bg-white cursor-pointer"
+            />
+            <input
+              type="number"
+              aria-label="点描边宽"
+              min={0}
+              max={3}
+              step={0.5}
+              value={layer.pointStrokeWidth ?? 1}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                if (Number.isFinite(v) && v >= 0 && v <= 3) onSetPointStyle(layer.id, { pointStrokeWidth: v });
+              }}
+              className="flex-1 h-6 px-1.5 rounded border border-[#d8e0dc] bg-white tabular"
+            />
           </div>
         </div>
       )}
@@ -378,6 +463,7 @@ export function RasterSymbologySection({
   layer,
   onUpdateStyle,
   onToggleExport,
+  onSetVcenter,
 }: {
   layer: {
     id: string;
@@ -387,6 +473,7 @@ export function RasterSymbologySection({
     classifyMethod?: RasterClassifyMethod;
     numClasses?: number;
     useColormapForExport?: boolean;
+    vcenter?: number | null;
   };
   onUpdateStyle: (
     id: string,
@@ -396,6 +483,7 @@ export function RasterSymbologySection({
     numClasses?: number
   ) => void;
   onToggleExport: (id: string, enabled: boolean) => void;
+  onSetVcenter?: (id: string, vcenter: number | null) => void;
 }) {
   const isQual = isDiscreteColormap(layer.colormap);
   const effMethod: RasterClassifyMethod = layer.classifyMethod ?? (isQual ? "unique" : "continuous");
@@ -476,6 +564,30 @@ export function RasterSymbologySection({
         }}
       />
 
+      {onSetVcenter &&
+        CONTINUOUS_RASTER_RAMPS.some(
+          (r) => r.id === stripCmapReverse(layer.colormap).base && r.category === "diverging"
+        ) && (
+        <div className="flex items-center justify-between gap-2 p-2 rounded border border-[#e7ece9] bg-[#f8faf9]">
+          <label className="text-[11px] font-medium text-[#4b5b63] shrink-0">中心值 (vcenter)</label>
+          <input
+            type="number"
+            step="any"
+            placeholder="自动 (跨0取0)"
+            value={layer.vcenter ?? ""}
+            onChange={(e) => {
+              const raw = e.target.value.trim();
+              if (!raw) onSetVcenter(layer.id, null);
+              else {
+                const v = Number(raw);
+                if (Number.isFinite(v)) onSetVcenter(layer.id, v);
+              }
+            }}
+            className="w-24 h-6 px-1.5 rounded border border-[#d8e0dc] bg-white text-[11px] tabular"
+          />
+        </div>
+      )}
+
       <label className="flex items-start gap-2 p-2 rounded border border-[#e7ece9] bg-[#f8faf9] cursor-pointer">
         <input
           type="checkbox"
@@ -506,6 +618,8 @@ export function SymbologyPane() {
     setLayerUseStyleForExport,
     updateRasterStyle,
     setLayerUseColormapForExport,
+    setLayerVcenter,
+    setLayerPointStyle,
     toggleLayerSelectedForContext,
     insertLayerMentionToChat,
     reprojectLayerToFile,
@@ -645,6 +759,7 @@ export function SymbologyPane() {
         <VectorSymbologySection
           layer={layer}
           onSetColor={setLayerColor}
+          onSetPointStyle={setLayerPointStyle}
           onUpdateVectorStyle={updateVectorStyle}
           onSetVectorColormap={setVectorColormap}
           onToggleExport={setLayerUseStyleForExport}
@@ -656,6 +771,7 @@ export function SymbologyPane() {
           layer={layer}
           onUpdateStyle={updateRasterStyle}
           onToggleExport={setLayerUseColormapForExport}
+          onSetVcenter={setLayerVcenter}
         />
       )}
     </div>
