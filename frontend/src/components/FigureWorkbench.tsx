@@ -1,7 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
-  CheckCircle2,
   ExternalLink,
   Eye,
   EyeOff,
@@ -18,9 +17,11 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import { LayoutQuality } from "./LayoutQuality";
 import { api, buildAuthedUrl } from "../api/client";
 import { useStudioStore } from "../store/useStudioStore";
 import type {
+  FigureItem,
   LayoutArrowDirection,
   LayoutArrowHeadStyle,
   LayoutBBox,
@@ -35,6 +36,7 @@ import type {
   LayoutTickSides,
   OpenedLayoutProject,
   SavedLayoutItem,
+  LayoutRevision,
 } from "../types/studio";
 import {
   CANVAS_PRESETS,
@@ -68,6 +70,13 @@ import {
 } from "../utils/rasterPalettes";
 import { LayoutEditorOverlay } from "./LayoutEditorOverlay";
 
+function displayPath(item?: FigureItem) {
+  if (!item) return "";
+  if (item.png_path && (!item.current_formats || item.current_formats.includes("png"))) return item.png_path;
+  if (item.svg_path && (!item.current_formats || item.current_formats.includes("svg"))) return item.svg_path;
+  return item.preview_path || "";
+}
+
 function formatSavedAt(iso: string): string {
   if (!iso) return "未知时间";
   const d = new Date(iso);
@@ -80,7 +89,9 @@ function basename(path: string): string {
   return parts[parts.length - 1] || path;
 }
 
-export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: string; onSelect: (path: string) => void }) {
+export function FigureWorkbench({ selectedPath, onSelect, visible = true, autoEditPath }: {
+  visible?: boolean; selectedPath?: string; onSelect: (path: string) => void; autoEditPath?: string;
+}) {
   const { figures, figureAnnotations, addFigureAnnotation, setChatDraft, setRightPaneTab, setToast } = useStudioStore();
   const [comparisonPath, setComparisonPath] = useState("");
   const [inspectOpen, setInspectOpen] = useState(false);
@@ -97,6 +108,7 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
   const [layoutEditing, setLayoutEditing] = useState(false);
   const [layoutLoading, setLayoutLoading] = useState(false);
   const [layoutHistory, setLayoutHistory] = useState<LayoutHistoryState | null>(null);
+  const [revisions, setRevisions] = useState<LayoutRevision[]>([]);
   const [renderedSpec, setRenderedSpec] = useState<LayoutSpec | null>(null);
   const [layoutMeta, setLayoutMeta] = useState<{
     figureDir: string | null;
@@ -107,8 +119,8 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
     missingInputs: string[];
   } | null>(null);
   const [selectedElementKey, setSelectedElementKey] = useState<LayoutElementKey>("title");
-  const [exportPreset, setExportPreset] = useState<"png" | "png_svg">("png");
   const [exportFormats, setExportFormats] = useState<string[]>(["png", "svg"]);
+  const exportPreset = [...exportFormats].sort().join("_");
   const [pageSetupOpen, setPageSetupOpen] = useState(false);
   const [panelCmapOpen, setPanelCmapOpen] = useState(false);
   const [lastExportFiles, setLastExportFiles] = useState<Record<string, string>>({});
@@ -135,27 +147,44 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
 
   const activePreviewPath = openedProject
     ? layoutMeta?.previewPath || openedProject.preview_path || ""
-    : (renderStamp && layoutMeta?.previewPath) || current?.png_path || current?.svg_path || "";
-  const figurePath = current?.png_path || current?.svg_path || openedProject?.preview_path || "";
+    : (renderStamp && layoutMeta?.previewPath) || displayPath(current);
+  const figurePath = displayPath(current) || openedProject?.preview_path || "";
 
   const canEditCurrentLayout = openedProject
     ? Boolean(layoutHistory)
     : Boolean(current && current.has_layout_spec !== false);
 
-  useEffect(() => {
+  const figureRevision = useRef(0);
+  const openRevision = useRef(0);
+  useLayoutEffect(() => {
+    if (selectedPath) setOpenedProject(null);
+  }, [selectedPath]);
+  useLayoutEffect(() => {
+    setLayoutLoading(false);
+    setRerendering(false);
+    setSavingLayout(false);
+    setSaveModalOpen(false);
+    setOpeningLayoutPath(null);
+    setLoadingSavedLayouts(false);
+    setOpenModalOpen(false);
+    setLastExportFiles({});
     setPendingBox(null);
     setDragBox(null);
     setAnnotating(false);
     if (!openedProject) {
+      setRevisions([]);
+      setRenderedSpec(null);
+      setRenderStamp(0);
       setLayoutEditing(false);
       setLayoutHistory(null);
       setLayoutMeta(null);
     }
-  }, [current?.id, current?.png_path, current?.svg_path]);
+    return () => { ++figureRevision.current; ++openRevision.current; };
+  }, [current?.id, current?.directory, current?.png_path, current?.svg_path, openedProject?.name]);
 
   // Keyboard shortcuts for Undo / Redo / Nudge / Delete while editing layout
   useEffect(() => {
-    if (!layoutEditing) return;
+    if (!layoutEditing || !visible) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
@@ -195,7 +224,7 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [layoutEditing, selectedElementKey, layoutHistory]);
+  }, [visible, layoutEditing, selectedElementKey, layoutHistory]);
 
   const figureImgUrl = (path: string | null | undefined) =>
     path ? buildAuthedUrl("/api/figures/file", { path, _t: renderStamp || figures.length }) : "";
@@ -209,21 +238,28 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
       setLayoutEditing(false);
       return;
     }
-    if (openedProject && layoutHistory) {
+    if (layoutHistory && layoutMeta) {
       setMode("single");
       setAnnotating(false);
       setPendingBox(null);
       setLayoutEditing(true);
       return;
     }
+    await loadCurrentLayout();
+  };
+
+  const loadCurrentLayout = async () => {
     if (!current) return;
     if (current.has_layout_spec === false) {
       setToast("该历史图件未生成可编辑布局");
       return;
     }
+    const revision = figureRevision.current;
     setLayoutLoading(true);
     try {
       const info = await api.getFigureLayout({ figure_dir: current.directory });
+      if (revision !== figureRevision.current) return;
+      setRevisions(info.revisions ?? []);
       setLayoutHistory(createLayoutHistory(info.layout_spec));
       setRenderedSpec(cloneSpec(info.layout_spec));
       setLayoutMeta({
@@ -241,11 +277,17 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
       setInspectOpen(false);
       setLayoutEditing(true);
     } catch (err: any) {
-      setToast(err?.message || "该历史图件未生成可编辑布局");
+      if (revision === figureRevision.current) setToast(err?.message || "该历史图件未生成可编辑布局");
     } finally {
-      setLayoutLoading(false);
+      if (revision === figureRevision.current) setLayoutLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (!visible || !autoEditPath || current?.png_path !== autoEditPath) return;
+    setZoom(1);
+    void loadCurrentLayout();
+  }, [visible, autoEditPath, current?.png_path]);
 
   const handleCommitBbox = (key: LayoutElementKey, bbox: LayoutBBox) => {
     if (!layoutHistory) return;
@@ -255,12 +297,13 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
   const handleRestoreInitial = () => {
     if (!layoutHistory) return;
     applySpecChange(restoreInitialElements(layoutHistory.present));
-    setToast("已恢复 AI 初始布局");
+    setToast("已恢复初始布局");
   };
 
   const handleRerender = async () => {
     if (!layoutHistory || !layoutMeta) return;
-    const formats = exportFormats.length > 0 ? exportFormats : exportPreset === "png_svg" ? ["png", "svg"] : ["png"];
+    const formats = exportFormats;
+    const revision = figureRevision.current;
     setRerendering(true);
     try {
       const res = await api.renderFigureLayout({
@@ -269,14 +312,18 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
         layout_spec: layoutHistory.present,
         formats,
       });
+      if (revision !== figureRevision.current) return;
+      setRevisions(res.revisions ?? []);
       setLastExportFiles(res.files || {});
-      setLayoutHistory((prev) =>
-        prev
-          ? { past: prev.past, present: cloneSpec(res.layout_spec), future: [] }
-          : createLayoutHistory(res.layout_spec)
-      );
+      useStudioStore.setState((state) => ({ figures: state.figures.map((item) => item.directory === res.figure_dir
+        ? { ...item, layout_diagnostics: res.manifest?.layout_diagnostics, figure_meta: res.manifest?.figure,
+            warnings: res.manifest?.warnings ?? [], preview_path: res.preview_path,
+            current_formats: Object.keys(res.files), svg_layers: res.svg_layers ?? [] }
+        : item) }));
+      setLayoutHistory((prev) => prev === layoutHistory
+        ? { ...prev, present: cloneSpec(res.layout_spec) } : prev);
       setRenderedSpec(cloneSpec(res.layout_spec));
-      const nextPreview = res.files?.png || res.preview_path || layoutMeta.previewPath;
+      const nextPreview = res.files?.png || res.files?.svg || res.preview_path || layoutMeta.previewPath;
       setLayoutMeta((prev) =>
         prev
           ? {
@@ -305,9 +352,9 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
       const secs = (res.elapsed_ms / 1000).toFixed(1);
       setToast(`布局已重绘 · ${secs}s`);
     } catch (err: any) {
-      setToast(err?.message || "布局重绘失败");
+      if (revision === figureRevision.current) setToast(err?.message || "布局重绘失败");
     } finally {
-      setRerendering(false);
+      if (revision === figureRevision.current) setRerendering(false);
     }
   };
 
@@ -321,6 +368,7 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
     e.preventDefault();
     const trimmed = saveName.trim();
     if (!trimmed || !layoutHistory) return;
+    const revision = figureRevision.current;
     setSavingLayout(true);
     try {
       const res = await api.saveLayoutProject({
@@ -329,6 +377,7 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
         layout_path: layoutMeta?.layoutSpecPath || undefined,
         layout_spec: layoutHistory.present,
       });
+      if (revision !== figureRevision.current) return;
       setLayoutMeta((prev) =>
         prev
           ? {
@@ -346,30 +395,37 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
           : `布局已保存：${res.name}`
       );
     } catch (err: any) {
-      setToast(err?.message || "保存布局失败");
+      if (revision === figureRevision.current) setToast(err?.message || "保存布局失败");
     } finally {
-      setSavingLayout(false);
+      if (revision === figureRevision.current) setSavingLayout(false);
     }
   };
 
   const handleOpenModal = async () => {
+    const revision = ++openRevision.current;
     setOpenModalOpen(true);
     setLoadingSavedLayouts(true);
     try {
       const res = await api.listSavedLayouts();
+      if (revision !== openRevision.current) return;
       setSavedLayouts(res.layouts || []);
     } catch (err: any) {
-      setToast(err?.message || "获取已保存布局列表失败");
+      if (revision === openRevision.current) setToast(err?.message || "获取已保存布局列表失败");
     } finally {
-      setLoadingSavedLayouts(false);
+      if (revision === openRevision.current) setLoadingSavedLayouts(false);
     }
   };
 
   const handlePickSavedLayout = async (item: SavedLayoutItem) => {
+    const revision = ++openRevision.current;
     setOpeningLayoutPath(item.path);
     try {
       const opened = await api.openLayoutProject({ layout_path: item.path });
+      if (revision !== openRevision.current) return;
+      ++figureRevision.current;
+      setLastExportFiles({});
       setOpenedProject(opened);
+      setRevisions(opened.revisions ?? []);
       setLayoutHistory(createLayoutHistory(opened.layout_spec));
       setRenderedSpec(cloneSpec(opened.layout_spec));
       setLayoutMeta({
@@ -394,9 +450,9 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
           : `已打开布局「${opened.name}」`
       );
     } catch (err: any) {
-      setToast(err?.message || "打开布局工程失败");
+      if (revision === openRevision.current) setToast(err?.message || "打开布局工程失败");
     } finally {
-      setOpeningLayoutPath(null);
+      if (revision === openRevision.current) setOpeningLayoutPath(null);
     }
   };
 
@@ -513,7 +569,11 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
               <button
                 type="button"
                 aria-label="关闭打开布局弹窗"
-                onClick={() => setOpenModalOpen(false)}
+                onClick={() => {
+                  ++openRevision.current;
+                  setOpeningLayoutPath(null);
+                  setOpenModalOpen(false);
+                }}
                 className="text-[#86847c] hover:text-[#181817] cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -593,12 +653,14 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
     </>
   );
 
+  if (!visible) return null;
+
   // Empty state when no figures exist AND no persisted layout project is opened
   if (figures.length === 0 && !openedProject) {
     return (
       <div className="h-full flex flex-col items-center justify-center bg-[#f4f4f1] text-[#86847c] text-xs p-6 relative">
         <p className="text-sm font-medium text-[#181817] mb-1">暂无成图</p>
-        <p className="mb-4">在对话中提交制图任务，生成后可在这里查看版本、添加批注或微调布局。</p>
+        <p className="mb-4">从「辅助出图」本地出图或交给 Agent，完成后可在这里调整版面。</p>
         <button
           type="button"
           onClick={() => void handleOpenModal()}
@@ -612,22 +674,9 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
     );
   }
 
-  const hygiene = current?.layout_diagnostics?.hygiene || {};
-  const typography = current?.layout_diagnostics?.typography || {};
   const fixHints: string[] = Array.isArray(current?.layout_diagnostics?.fix_hints)
     ? current!.layout_diagnostics!.fix_hints
     : [];
-  const hygieneChecks = [
-    { label: "无堆叠副标题", warn: Boolean(hygiene.subtitle_detected_warning) },
-    { label: "无白底贴片", warn: Boolean(hygiene.callout_box_warning) },
-    { label: "无双刻度重叠", warn: Boolean(hygiene.duplicate_axis_ticks_warning) },
-    { label: "中国底图合规", warn: Boolean(hygiene.china_standard_map_warning) },
-    { label: "饰件无压盖", warn: Boolean(hygiene.chrome_overlap_warning) },
-    { label: "组件无拥挤", warn: Boolean(hygiene.component_crowding_warning) },
-    { label: "无文字裁切", warn: Boolean(hygiene.clipped_text_warning || hygiene.frame_overflow_warning) },
-    { label: "留白均衡", warn: Boolean(current?.layout_diagnostics?.excessive_margin_warning) },
-  ];
-
   const activeSpec = layoutHistory?.present || null;
   const editableElements = activeSpec ? listEditableElements(activeSpec) : [];
   const selectedSummary = editableElements.find((el) => el.key === selectedElementKey) ?? editableElements[0] ?? null;
@@ -704,8 +753,8 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
             </button>
             <button
               type="button"
-              aria-label="恢复 AI 初始布局"
-              title="恢复 AI 初始布局"
+              aria-label="恢复初始布局"
+              title="恢复初始布局"
               onClick={handleRestoreInitial}
               className="px-1.5 py-0.5 rounded text-[11px] text-[#575650] hover:bg-[#ecebe7] flex items-center gap-1 cursor-pointer"
             >
@@ -713,6 +762,29 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
               还原
             </button>
           </div>
+        </div>
+
+        {current && <LayoutQuality figure={current} compact />}
+        <div className="space-y-1 text-[11px] text-[#575650]">
+          <div className="flex justify-between gap-1">
+            <span>本地重绘 · 0 Token</span>
+            <span>{JSON.stringify(activeSpec) === JSON.stringify(renderedSpec) ? "已同步" : "有改动待重绘"}</span>
+          </div>
+          {revisions.length > 0 && <select aria-label="回溯版面" value="" disabled={rerendering}
+            className="w-full truncate h-7 px-1 rounded border border-[#dfded8] bg-white"
+            onChange={(event) => {
+              if (!event.target.value) return;
+              const previous = revisions[Number(event.target.value)];
+              if (!previous) return;
+              applySpecChange(cloneSpec({ ...activeSpec, canvas: previous.canvas, elements: previous.elements }));
+              setSelectedElementKey("title");
+              setToast("已载入历史版面，可撤销。点击「应用重绘」更新成图。");
+            }}>
+            <option value="">回溯版面 · 最近 {revisions.length} 版</option>
+            {revisions.map((rev, index) => <option key={index} value={index}>
+              {index + 1} · {formatSavedAt(rev.saved_at)} · {rev.elements.title?.text || "无标题"} · {rev.canvas.dpi} DPI
+            </option>)}
+          </select>}
         </div>
 
         <div className="grid grid-cols-3 gap-1.5">
@@ -961,6 +1033,7 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
                 <div className="space-y-1">
                   <label className="block text-[11px] text-[#86847c]">主标题文字</label>
                   <input
+                    aria-label="主标题文字"
                     value={elems.title.text}
                     onChange={(e) => {
                       const next = cloneSpec(activeSpec);
@@ -2161,13 +2234,15 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
               value={exportPreset}
               onChange={(e) => {
                 const mode = e.target.value as "png" | "png_svg";
-                setExportPreset(mode);
                 setExportFormats(mode === "png_svg" ? ["png", "svg"] : ["png"]);
               }}
               className="w-full h-7 px-2 border border-[#dfded8] rounded bg-white text-[#181817]"
             >
               <option value="png">快速预览 PNG</option>
               <option value="png_svg">正式导出 PNG + SVG</option>
+              {!["png", "png_svg"].includes(exportPreset) && (
+                <option value={exportPreset}>自定义 {exportFormats.join(" + ").toUpperCase()}</option>
+              )}
             </select>
           </div>
 
@@ -2197,8 +2272,8 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
   return (
     <div className="h-full flex flex-col bg-[#f4f4f1]">
       {/* Swiss Figure Toolbar */}
-      <div className="h-[42px] bg-[#fbfbfa] border-b border-[#ecebe6] px-5 flex items-center justify-between gap-4 shrink-0 text-xs">
-        <div className="flex items-center gap-4 overflow-x-auto">
+      <div className="figure-tools h-[42px] bg-[#fbfbfa] border-b border-[#ecebe6] px-3 flex items-center justify-between gap-2 shrink-0 text-xs overflow-x-auto whitespace-nowrap">
+        <div className="flex items-center gap-3 overflow-x-auto min-w-20">
           {openedProject && (
             <div className="py-1 shrink-0 text-[#181817] font-medium border-b-2 border-[#b52a24] flex items-center gap-1.5">
               <LayoutTemplate className="w-3.5 h-3.5 text-[#b52a24]" />
@@ -2221,6 +2296,7 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
           {figures.map((fig) => (
             <button
               key={fig.id}
+              title={fig.directory}
               onClick={() => {
                 setOpenedProject(null);
                 onSelect(fig.png_path || fig.svg_path || "");
@@ -2338,18 +2414,18 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
 
       <div className="figure-body flex-1 flex min-h-0">
         {/* Main viewport */}
-        <div className="flex-1 overflow-auto p-9 flex items-center justify-center relative">
+        <div className="flex-1 min-w-0 overflow-auto p-3 flex items-center justify-center relative">
           {mode === "single" && (current || openedProject) && (
             <div
               style={{ transform: `scale(${zoom})`, transformOrigin: "center" }}
-              className="bg-white p-3 border border-[#dfded8] inline-block transition-transform"
+              className="bg-white max-w-full p-2 border border-[#dfded8] inline-block transition-transform"
             >
               <div
                 ref={imgContainerRef}
                 onMouseDown={startDraw}
                 onMouseMove={moveDraw}
                 onMouseUp={endDraw}
-                className={`relative inline-block leading-none ${annotating && !layoutEditing ? "cursor-crosshair" : ""}`}
+                className={`relative inline-block max-w-full leading-none ${annotating && !layoutEditing ? "cursor-crosshair" : ""}`}
               >
                 {activePreviewPath ? (
                   <img
@@ -2418,23 +2494,23 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
             <div className="grid grid-cols-2 gap-4 w-full h-full items-center">
               <div className="bg-white p-2 rounded shadow flex flex-col items-center">
                 <span className="text-xs text-slate-500 mb-1">对照 v{prevFig.version}</span>
-                <img src={figureImgUrl(prevFig.png_path || prevFig.svg_path)} className="max-h-[68vh] object-contain" />
+                <img src={figureImgUrl(displayPath(prevFig))} className="max-h-[68vh] object-contain" />
               </div>
               <div className="bg-white p-2 rounded shadow flex flex-col items-center">
                 <span className="text-xs font-medium text-sky-700 mb-1">当前 v{current.version}</span>
-                <img src={figureImgUrl(current.png_path || current.svg_path)} className="max-h-[68vh] object-contain" />
+                <img src={figureImgUrl(displayPath(current))} className="max-h-[68vh] object-contain" />
               </div>
             </div>
           )}
 
           {mode === "swipe" && current && prevFig && (
             <div className="relative bg-white shadow-lg inline-block overflow-hidden">
-              <img src={figureImgUrl(current.png_path || current.svg_path)} className="max-h-[75vh] block select-none" />
+              <img src={figureImgUrl(displayPath(current))} className="max-h-[75vh] block select-none" />
               <div
                 style={{ width: `${swipePos}%` }}
                 className="absolute inset-y-0 left-0 overflow-hidden border-r-2 border-sky-500"
               >
-                <img src={figureImgUrl(prevFig.png_path || prevFig.svg_path)} className="max-h-[75vh] max-w-none block select-none" />
+                <img src={figureImgUrl(displayPath(prevFig))} className="max-h-[75vh] max-w-none block select-none" />
               </div>
               <input
                 type="range"
@@ -2477,26 +2553,7 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
 
         {!layoutEditing && current && inspectOpen && (
           <aside className="w-64 bg-white border-l border-slate-200 p-3 overflow-y-auto space-y-4 text-xs shrink-0">
-            <div>
-              <h4 className="font-semibold text-slate-800 mb-2">版面卫生 5 项质检</h4>
-              <div className="space-y-1.5">
-                {hygieneChecks.map((chk) => (
-                  <div key={chk.label} className="flex items-center gap-1.5">
-                    {chk.warn ? (
-                      <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                    ) : (
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                    )}
-                    <span className={chk.warn ? "text-amber-700 font-medium" : "text-slate-600"}>{chk.label}</span>
-                  </div>
-                ))}
-              </div>
-              {typography.font_sizes_pt?.length > 0 && (
-                <div className="mt-2 text-[11px] text-slate-500">
-                  字号层级：{typography.font_sizes_pt.join(" / ")} pt
-                </div>
-              )}
-            </div>
+            <LayoutQuality figure={current} />
 
             {fixHints.length > 0 && (
               <div className="space-y-1.5">
@@ -2534,12 +2591,12 @@ export function FigureWorkbench({ selectedPath, onSelect }: { selectedPath?: str
 
             <div className="space-y-1.5 pt-2 border-t border-slate-200">
               <button
-                onClick={() => void api.revealOrOpen(current.png_path || current.svg_path || "", "reveal")}
+                onClick={() => void api.revealOrOpen(displayPath(current), "reveal")}
                 className="w-full py-1.5 px-2.5 rounded border border-slate-300 hover:bg-slate-50 flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <FolderOpen className="w-3.5 h-3.5" /> 在资源管理器中显示
               </button>
-              {current.svg_path && (
+              {current.svg_path && (!current.current_formats || current.current_formats.includes("svg")) && (
                 <button
                   onClick={() => void api.revealOrOpen(current.svg_path!, "open")}
                   className="w-full py-1.5 px-2.5 rounded bg-sky-50 border border-sky-200 text-sky-700 hover:bg-sky-100 flex items-center justify-center gap-1.5 cursor-pointer"

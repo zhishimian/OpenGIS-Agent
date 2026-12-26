@@ -129,7 +129,13 @@ def _resolve_layout_cmap(name: str) -> Any | None:
     from gis_agent.integrations.plotting import palettes as _pal
 
     cmap = None
-    if base in _pal.QUALITATIVE_PALETTES:
+    custom = _pal.parse_custom_colormap(raw)
+    if custom is not None:
+        colors, reversed_id = custom
+        if reversed_id:
+            colors = list(reversed(colors))
+        cmap = LinearSegmentedColormap.from_list(raw, colors)
+    elif base in _pal.QUALITATIVE_PALETTES:
         colors = list(_pal.QUALITATIVE_PALETTES[base])
         if reverse:
             colors = list(reversed(colors))
@@ -1186,7 +1192,10 @@ def apply_layout_overrides_to_figure(
                 ax.set_axes_locator(None)
                 ax.set_position([float(pb[0]), float(pb[1]), w, h])
         if "show_graticule" in p_spec and p_spec["show_graticule"] is not None:
-            ax.grid(bool(p_spec["show_graticule"]), linestyle="--", linewidth=0.5, alpha=0.45)
+            if p_spec["show_graticule"]:
+                ax.grid(True, linestyle="--", linewidth=0.5, alpha=0.45)
+            else:
+                ax.grid(False)
         tick_sides = str(p_spec.get("tick_sides") or "").strip().lower()
         if tick_sides in _VALID_TICK_SIDES:
             if tick_sides == "none":
@@ -1979,6 +1988,15 @@ def extract_layout_spec_from_figure(
     }
 
     if existing_spec is not None:
+        # The artist tree only exposes measured geometry and some text attributes.
+        # Retain editor-only overrides across consecutive exports and history restores.
+        for key in ("text_annotations", "shape_annotations"):
+            elements[key] = copy.deepcopy(prev_elems.get(key) or [])
+        for key in ("title", "legend", "scale_bar", "north_arrow"):
+            elements[key] = {**copy.deepcopy(prev_elems.get(key) or {}), **elements[key]}
+        for key in ("map_panels", "legends", "colorbars", "panel_titles", "scale_bars", "north_arrows"):
+            previous = {item["id"]: item for item in (prev_elems.get(key) or []) if item.get("id")}
+            elements[key] = [{**copy.deepcopy(previous.get(item["id"], {})), **item} for item in elements[key]]
         initial_elements = copy.deepcopy(existing_spec.get("initial_elements") or existing_spec.get("elements") or elements)
     else:
         initial_elements = copy.deepcopy(elements)
@@ -1997,6 +2015,7 @@ def extract_layout_spec_from_figure(
         "version": LAYOUT_SPEC_VERSION,
         "origin": LAYOUT_SPEC_ORIGIN,
         "canvas": {
+            **copy.deepcopy((existing_spec or {}).get("canvas") or {}),
             "width_mm": round(width_in * 25.4, 2),
             "height_mm": round(height_in * 25.4, 2),
             "dpi": int(dpi),

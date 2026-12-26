@@ -236,6 +236,23 @@ def _lookup_crameri_cmap(base_name: str):
     return cmap
 
 
+def parse_custom_colormap(name: str) -> tuple[list[str], bool] | None:
+    """Parse the browser-safe OGIS custom ramp ID into color stops and reverse state."""
+    raw = (name or "").strip()
+    reversed_id = raw.endswith("_r") and len(raw) > 2
+    base = raw[:-2] if reversed_id else raw
+    prefix = "ogis_custom_"
+    if not base.startswith(prefix):
+        return None
+    encoded = base[len(prefix):].split("_")
+    if not 2 <= len(encoded) <= 12 or any(
+        len(stop) != 6 or any(char not in "0123456789abcdefABCDEF" for char in stop)
+        for stop in encoded
+    ):
+        return None
+    return [f"#{stop.upper()}" for stop in encoded], reversed_id
+
+
 def get_scientific_cmap(
     kind: str = "sequential",
     name: str | None = None,
@@ -274,6 +291,14 @@ def get_scientific_cmap(
         and key not in QUALITATIVE_PALETTES
     ):
         cmap = _lookup_crameri_cmap(key)
+
+    custom = parse_custom_colormap(raw_name)
+    if custom is not None:
+        stops, _ = custom
+        if want_reverse:
+            stops = list(reversed(stops))
+        cmap = mcolors.LinearSegmentedColormap.from_list(raw_name, stops, N=256)
+        want_reverse = False
 
     if cmap is None:
         if key in QUALITATIVE_PALETTES:

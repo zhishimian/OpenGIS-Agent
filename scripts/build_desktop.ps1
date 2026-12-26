@@ -6,6 +6,7 @@ param(
     [switch]$SkipFrontend,
     [switch]$SkipRuntime,
     [switch]$PortableOnly,
+    [switch]$FullRuntime,
     [switch]$UseChinaMirror
 )
 
@@ -70,13 +71,9 @@ if (-not $SkipRuntime) {
 
     $TargetPy = Join-Path $StagingRuntime "python.exe"
     Clear-StaleProxy
-    uv pip install --system --python $TargetPy --break-system-packages ".[cli,geo,studio]"
+    $RuntimeExtra = if ($FullRuntime) { "geo" } else { "cartography" }
+    uv pip install --system --python $TargetPy --break-system-packages ".[cli,$RuntimeExtra,studio]"
     if ($LASTEXITCODE -ne 0) { throw "uv pip install into portable runtime failed." }
-
-    # Hatchling excludes gitignored static/* when building wheel; copy built frontend explicitly.
-    $PkgStaticDir = Join-Path $StagingRuntime "Lib\site-packages\gis_agent\server\static"
-    New-Item -ItemType Directory -Path $PkgStaticDir -Force | Out-Null
-    Copy-Item -Path (Join-Path $RepoRoot "frontend\dist\*") -Destination $PkgStaticDir -Recurse -Force
 
     Write-Host "==> [3/5] Trimming redundant test/doc caches in portable runtime..." -ForegroundColor Cyan
     $RemoveRelative = @("Lib\test", "tcl", "Lib\tkinter", "Lib\idlelib", "Lib\ensurepip")
@@ -93,11 +90,15 @@ if (-not $SkipRuntime) {
         Remove-Item -Force -ErrorAction SilentlyContinue
 
     # Clean-PATH isolated import self-check (force no user-site pollution)
-    $CheckCode = "import sys, fastapi, uvicorn, geopandas, pyogrio, rasterio, shapely, scipy, matplotlib, cartopy, gis_agent.server.app; assert sys.prefix.lower() in geopandas.__file__.lower(), geopandas.__file__; print('PORTABLE_RUNTIME_IMPORTS_OK:', geopandas.__file__)"
+    $CheckCode = "import sys, fastapi, uvicorn, geopandas, pyogrio, rasterio, shapely, scipy, matplotlib, cartopy, gis_agent.server.app, gis_agent.integrations.plotting.guided; assert sys.prefix.lower() in geopandas.__file__.lower(), geopandas.__file__; print('PORTABLE_RUNTIME_IMPORTS_OK:', geopandas.__file__)"
     $cleanCmd = "set PYTHONPATH=& set VIRTUAL_ENV=& set PYTHONNOUSERSITE=1& set PROJ_LIB=& set PROJ_DATA=& set GDAL_DATA=& set PATH=C:\Windows\System32;C:\Windows& `"$TargetPy`" -s -c `"$CheckCode`""
     cmd /c $cleanCmd
     if ($LASTEXITCODE -ne 0) { throw "Clean-PATH portable runtime import check failed." }
 }
+
+# Tauri embeds frontendDist in installer and portable builds, including reused runtimes.
+$PkgStaticDir = Join-Path $StagingRuntime "Lib\site-packages\gis_agent\server\static"
+if (Test-Path $PkgStaticDir) { Remove-Item $PkgStaticDir -Recurse -Force }
 
 Write-Host "==> [4/5] Building Tauri v2 desktop binary & installers..." -ForegroundColor Cyan
 $TmpCargo = Join-Path $env:TEMP ("opengis-cargo-" + [guid]::NewGuid().ToString("N") + ".toml")
@@ -153,7 +154,7 @@ Copy-Item -Path $StagingRuntime -Destination (Join-Path $PortableDir "runtime") 
 OpenGIS Studio v$Version (Portable)
 ================================
 1. Double-click OpenGIS-Studio.exe to launch (zero Python/QGIS/Git prerequisites).
-2. On first run, open Settings -> enter your DeepSeek / OpenAI API Key (stored in Windows Credential Manager).
+2. Local thematic maps and layout edits work without a model key. For Agent features, enter your API key in Settings.
 3. Drag .shp / .gpkg / .geojson / .tif files directly onto the map canvas or switch working folders via the top bar.
 "@ | Set-Content -Path (Join-Path $PortableDir "README_FIRST.txt") -Encoding UTF8
 

@@ -1,18 +1,28 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Loader2, MessagesSquare, X } from "lucide-react";
 import { CodeEvidencePanel } from "./components/CodeEvidencePanel";
 import { ContentsPane } from "./components/ContentsPane";
 import { FigureWorkbench } from "./components/FigureWorkbench";
 import { MapCanvas } from "./components/MapCanvas";
+import { PanelBoundary } from "./components/PanelBoundary";
 import { RibbonBar } from "./components/RibbonBar";
 import { RightDock } from "./components/RightDock";
 import { SettingsModal } from "./components/SettingsModal";
 import { TopBar } from "./components/TopBar";
-import { useStudioStore } from "./store/useStudioStore";
+import { flushSessionLayersSave, useStudioStore } from "./store/useStudioStore";
+
+function panelWidth(key: string, fallback: number, min: number, max: number) {
+  try {
+    const value = Number(localStorage.getItem(key));
+    if (Number.isFinite(value) && value >= min && value <= max) return value;
+  } catch { /* Private browsing may disable storage. */ }
+  return fallback;
+}
 
 export default function App() {
   const {
     ready,
+    activeSessionId,
     initError,
     activeTab,
     leftPaneOpen,
@@ -23,17 +33,49 @@ export default function App() {
   } = useStudioStore();
 
   const [figurePath, setFigurePath] = useState<string | undefined>();
-  const [leftWidth, setLeftWidth] = useState(252);
-  const [rightWidth, setRightWidth] = useState(372);
+  const [editPath, setEditPath] = useState<string | undefined>();
+  const [leftWidth, setLeftWidth] = useState(() => panelWidth("opengis.leftWidth", 252, 200, 380));
+  const [rightWidth, setRightWidth] = useState(() => panelWidth("opengis.rightWidth", 372, 300, 540));
+  const [focus, setFocus] = useState(false);
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      try {
+        localStorage.setItem("opengis.leftWidth", String(leftWidth));
+        localStorage.setItem("opengis.rightWidth", String(rightWidth));
+      } catch { /* Widths are optional. */ }
+    }, 180);
+    return () => window.clearTimeout(id);
+  }, [leftWidth, rightWidth]);
+  useEffect(() => { setFocus(false); setEditPath(undefined); }, [activeSessionId]);
+  useEffect(() => {
+    if (activeTab !== "figures") setFocus(false);
+    else if (editPath) {
+      setFocus(true);
+      setEditPath(undefined);
+    }
+  }, [activeTab, editPath]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setFocus(false); };
+    const onHide = () => { void flushSessionLayersSave(); };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("pagehide", onHide);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("pagehide", onHide);
+    };
+  }, []);
   const [mobileChat, setMobileChat] = useState(false);
   const [folderOpen, setFolderOpen] = useState(false);
 
   const clampLeft = (w: number) => setLeftWidth(Math.max(200, Math.min(380, w)));
   const clampRight = (w: number) => setRightWidth(Math.max(300, Math.min(540, w)));
 
+  const started = useRef(false);
   useEffect(() => {
+    if (started.current) return;
+    started.current = true;
     void bootstrap();
-  }, []);
+  }, [bootstrap]);
 
   useEffect(() => {
     if (!toast) return;
@@ -72,12 +114,12 @@ export default function App() {
         "--left-width": `${leftWidth}px`,
         "--right-width": `${rightWidth}px`,
       } as React.CSSProperties}
-      data-left-open={leftPaneOpen}
-      data-right-open={rightPaneOpen}
+      data-left-open={leftPaneOpen && !focus}
+      data-right-open={rightPaneOpen && !focus}
       data-mobile-chat={mobileChat}
     >
       <TopBar folderOpen={folderOpen} setFolderOpen={setFolderOpen} />
-      <RibbonBar />
+      <RibbonBar focus={focus} onFocus={setFocus} />
 
       <main className="studio-body">
         <ContentsPane />
@@ -112,10 +154,15 @@ export default function App() {
 
           <div className="flex-1 min-h-0 relative">
             <div className={activeTab === "map" ? "h-full" : "hidden"}>
-              <MapCanvas onSwitchFolder={() => setFolderOpen(true)} />
+              <PanelBoundary name="地图">
+                <MapCanvas onSwitchFolder={() => setFolderOpen(true)} />
+              </PanelBoundary>
             </div>
-            {activeTab === "figures" && <FigureWorkbench selectedPath={figurePath} onSelect={setFigurePath} />}
-            {activeTab === "code" && <CodeEvidencePanel />}
+            <PanelBoundary key={activeSessionId} name="图件工作台">
+              <FigureWorkbench visible={activeTab === "figures"} selectedPath={figurePath} onSelect={setFigurePath}
+                autoEditPath={editPath} />
+            </PanelBoundary>
+            {activeTab === "code" && <CodeEvidencePanel key={activeSessionId} />}
           </div>
         </section>
 
@@ -141,7 +188,9 @@ export default function App() {
         />
 
         <RightDock
-          onOpenResult={(path) => {
+          key={activeSessionId}
+          onOpenResult={(path, edit) => {
+            setEditPath(edit ? path : undefined);
             setFigurePath(path);
             setMobileChat(false);
           }}

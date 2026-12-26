@@ -4,20 +4,23 @@ IFS=$'\n\t'
 
 usage() {
   cat <<'USAGE'
-Usage: bash scripts/build_desktop_mac.sh [--skip-frontend] [--skip-runtime]
+Usage: bash scripts/build_desktop_mac.sh [--skip-frontend] [--skip-runtime] [--full-runtime]
 
   --skip-frontend  Reuse frontend/dist instead of rebuilding the frontend.
   --skip-runtime   Reuse dist/staging/runtime instead of reinstalling Python packages.
+  --full-runtime   Include optional analysis packages from the geo extra.
   -h, --help       Show this help.
 USAGE
 }
 
 SKIP_FRONTEND=0
 SKIP_RUNTIME=0
+RUNTIME_EXTRA=cartography
 while (($#)); do
   case "$1" in
     --skip-frontend) SKIP_FRONTEND=1 ;;
     --skip-runtime) SKIP_RUNTIME=1 ;;
+    --full-runtime) RUNTIME_EXTRA=geo ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -125,7 +128,7 @@ if (( ! SKIP_RUNTIME )); then
   fi
 
   echo "==> [3/5] Installing project extras into the isolated runtime..."
-  uv pip install --system --python "$TARGET_PYTHON" --break-system-packages '.[cli,geo,studio]'
+  uv pip install --system --python "$TARGET_PYTHON" --break-system-packages ".[cli,$RUNTIME_EXTRA,studio]"
 else
   echo "==> [2/5] Reusing staged Python runtime."
   TARGET_PYTHON="$STAGING_RUNTIME/bin/python3"
@@ -145,10 +148,8 @@ if [[ ! -d "$SITE_PACKAGES/gis_agent/server" ]]; then
   exit 1
 fi
 
-echo "==> Syncing frontend files into the packaged Python service..."
+# Tauri embeds frontendDist. Only the standalone browser server needs a static copy.
 rm -rf -- "$STATIC_DIR"
-mkdir -p "$STATIC_DIR"
-ditto "$FRONTEND_DIST" "$STATIC_DIR"
 
 if (( ! SKIP_RUNTIME )); then
   echo "==> [4/5] Removing test and cache files from the runtime..."
@@ -172,6 +173,7 @@ import sys
 from pathlib import Path
 import fastapi, uvicorn, geopandas, pyogrio, rasterio, shapely, scipy, matplotlib, cartopy
 import gis_agent.server.app
+import gis_agent.integrations.plotting.guided
 
 runtime = Path(sys.prefix).resolve()
 modules = (fastapi, uvicorn, geopandas, pyogrio, rasterio, shapely, scipy, matplotlib, cartopy, gis_agent.server.app)

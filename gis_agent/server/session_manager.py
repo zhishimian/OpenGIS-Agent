@@ -4,9 +4,11 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 import json
+import math
 import os
 from pathlib import Path
 import queue
+import re
 from tempfile import NamedTemporaryFile
 from threading import Event, RLock, Thread
 import time
@@ -26,6 +28,52 @@ from gis_agent.server.figure_service import FigureService
 from gis_agent.server.workspace_service import WorkspaceService
 
 AOI_INLINE_LIMIT_BYTES = 2048
+
+
+def _finite_number(value: Any) -> bool:
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _layer_symbol_options(item: dict[str, Any], kind: str) -> dict[str, Any]:
+    if kind == "raster":
+        center = item.get("vcenter")
+        return {"vcenter": center} if _finite_number(center) else {}
+    options = {}
+    if item.get("pointShape") in ("circle", "square", "triangle", "diamond", "star", "cross"):
+        options["pointShape"] = item["pointShape"]
+    color = item.get("pointStrokeColor")
+    if isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+        options["pointStrokeColor"] = color
+    for key, low, high in (("pointSize", 2, 18), ("pointStrokeWidth", 0, 3)):
+        value = item.get(key)
+        if _finite_number(value) and low <= value <= high:
+            options[key] = value
+    return options
+
+
+def _clean_breaks(raw: Any) -> list[float] | None:
+    if not isinstance(raw, list) or not 2 <= len(raw) <= 11:
+        return None
+    values: list[float] = []
+    for value in raw:
+        if not _finite_number(value):
+            return None
+        values.append(float(value))
+    # Interior boundaries are strictly increasing. A final singleton can equal the maximum.
+    if any(left >= right for left, right in zip(values, values[1:-1])) or values[-2] > values[-1]:
+        return None
+    return values
+
+
+def _vector_range(raw: Any) -> list[float] | None:
+    if not isinstance(raw, list) or len(raw) != 2 or not all(_finite_number(x) for x in raw):
+        return None
+    return [float(raw[0]), float(raw[1])] if raw[0] <= raw[1] else None
 
 
 def _calls_path(store: SessionStore) -> Path:
@@ -228,6 +276,7 @@ class _SessionRuntime:
     session_id: str
     lock: RLock = field(default_factory=RLock)
     busy: bool = False
+    reviewing: bool = False
     cancel_event: Event | None = None
     subscribers: set[queue.Queue[dict[str, Any]]] = field(default_factory=set)
     event_seq: int = 0
@@ -396,13 +445,14 @@ class SessionManager:
                 entry["vectorClassifyMethod"] = item["vectorClassifyMethod"]
             if isinstance(item.get("vectorNumClasses"), int) and not isinstance(item.get("vectorNumClasses"), bool):
                 entry["vectorNumClasses"] = max(3, min(10, item["vectorNumClasses"]))
+            entry.update(_layer_symbol_options(item, kind))
+            clean_breaks = _clean_breaks(item.get("breaks")) if kind == "vector" else None
+            if clean_breaks is not None:
+                entry["breaks"] = clean_breaks
             if isinstance(item.get("vectorCategories"), list):
                 entry["vectorCategories"] = [str(c) for c in item["vectorCategories"][:64]]
-            if isinstance(item.get("vectorRange"), list) and len(item["vectorRange"]) == 2:
-                try:
-                    entry["vectorRange"] = [float(item["vectorRange"][0]), float(item["vectorRange"][1])]
-                except (TypeError, ValueError):
-                    pass
+            if (vector_range := _vector_range(item.get("vectorRange"))) is not None:
+                entry["vectorRange"] = vector_range
             if isinstance(item.get("vectorColormap"), str) and item["vectorColormap"]:
                 entry["vectorColormap"] = item["vectorColormap"]
             if isinstance(item.get("useStyleForExport"), bool):
@@ -510,10 +560,14 @@ class SessionManager:
                 "vectorClassifyMethod": str(item["vectorClassifyMethod"]) if isinstance(item.get("vectorClassifyMethod"), str) and item["vectorClassifyMethod"] in {"jenks", "quantile", "equal_interval", "stddev", "geometric"} else None,
                 "vectorNumClasses": max(3, min(10, int(item["vectorNumClasses"]))) if isinstance(item.get("vectorNumClasses"), int) and not isinstance(item.get("vectorNumClasses"), bool) else None,
                 "vectorCategories": [str(c) for c in item["vectorCategories"][:64]] if isinstance(item.get("vectorCategories"), list) else None,
-                "vectorRange": [float(item["vectorRange"][0]), float(item["vectorRange"][1])] if isinstance(item.get("vectorRange"), list) and len(item["vectorRange"]) == 2 else None,
+                "vectorRange": _vector_range(item.get("vectorRange")),
                 "vectorColormap": str(item["vectorColormap"]) if isinstance(item.get("vectorColormap"), str) and item["vectorColormap"] else None,
                 "useStyleForExport": bool(item.get("useStyleForExport", False)),
             }
+            record.update(_layer_symbol_options(item, kind))
+            clean_breaks = _clean_breaks(item.get("breaks")) if kind == "vector" else None
+            if clean_breaks is not None:
+                record["breaks"] = clean_breaks
             saved.append(record)
         saved.sort(key=lambda x: x["order"])
         clean_crs = (active_crs or "").strip() or None
@@ -582,6 +636,7 @@ class SessionManager:
                     entry_cmap["classify_method"] = item["classify_method"]
                 if isinstance(item.get("num_classes"), int) and not isinstance(item.get("num_classes"), bool):
                     entry_cmap["num_classes"] = max(2, min(12, item["num_classes"]))
+                entry_cmap.update(_layer_symbol_options(item, "raster"))
                 layer_colormaps.append(entry_cmap)
 
         raw_layer_styles = raw.get("layer_styles") or ()
@@ -600,6 +655,12 @@ class SessionManager:
                         st_entry[key] = item[key]
                 if isinstance(item.get("num_classes"), int) and not isinstance(item.get("num_classes"), bool):
                     st_entry["num_classes"] = max(3, min(10, item["num_classes"]))
+                clean_breaks = _clean_breaks(item.get("breaks"))
+                if clean_breaks is not None:
+                    st_entry["breaks"] = clean_breaks
+                    st_entry["num_classes"] = len(clean_breaks) - 1
+                if item.get("marker") in ("o", "s", "^", "D", "*", "P"):
+                    st_entry["marker"] = item["marker"]
                 layer_styles.append(st_entry)
 
         inherit_layout_spec_path: str | None = None
@@ -616,6 +677,7 @@ class SessionManager:
             selected_layers=tuple(str(x) for x in (raw.get("selected_layers") or ())),
             drawn_bbox_wgs84=tuple(float(x) for x in drawn_bbox) if isinstance(drawn_bbox, (list, tuple)) and len(drawn_bbox) == 4 else None,
             selected_feature_ids=tuple(raw.get("selected_feature_ids") or ()),
+            selected_feature_layer=str(raw["selected_feature_layer"]) if raw.get("selected_feature_layer") else None,
             active_crs=str(raw["active_crs"]) if raw.get("active_crs") else None,
             project_path=str(raw.get("project_path") or self.workspace.project_dir),
             visible_layers=tuple(str(x) for x in (raw.get("visible_layers") or ())),
@@ -633,6 +695,32 @@ class SessionManager:
             inherit_layout_spec_path=inherit_layout_spec_path,
         )
 
+    def review_thematic(self, cfg: AppConfig, store: SessionStore, recipe: dict, *, preview: bool) -> dict:
+        from gis_agent.server.layout_review import review_layout
+
+        if preview and not cfg.model.supports_images:
+            raise ValueError("当前模型未启用图像输入，请取消附带缩略图。")
+        key = self.workspace.resolve_api_key(cfg)
+        if not key:
+            raise ValueError("请在设置中连接模型，或选择本地出图。")
+        rt = self._runtime(store.session_id)
+        with rt.lock:
+            if rt.busy or rt.reviewing:
+                raise RuntimeError("当前会话正在处理其他任务，请等待完成。")
+            rt.reviewing = True
+        try:
+            result = self.figures.render_thematic(
+                cfg.output_root / store.session_id, recipe,
+                review=lambda folder, spec, manifest: review_layout(
+                    cfg, key, store, spec, manifest, folder / "preview.png" if preview else None),
+            )
+            result["usage"] = _estimate_usage_from_calls(_calls_path(store))
+            self._publish_sse(store.session_id, "usage_updated", result["usage"])
+            return result
+        finally:
+            with rt.lock:
+                rt.reviewing = False
+
     def _run_turn_async(
         self,
         session_id: str,
@@ -649,7 +737,7 @@ class SessionManager:
 
         rt = self._runtime(session_id)
         with rt.lock:
-            if rt.busy:
+            if rt.busy or rt.reviewing:
                 raise RuntimeError("当前会话正在执行任务，请等待完成或先点击停止。")
             rt.busy = True
             cancel_event = Event()

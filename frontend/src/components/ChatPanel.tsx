@@ -30,6 +30,7 @@ export function ChatPanel({ onOpenResult }: { onOpenResult: (figurePath?: string
     files,
     selectedLayerPaths,
     selectedFids,
+    activeLayerId,
     drawnBboxWgs84,
     clickedPointWgs84,
     figureAnnotations,
@@ -61,14 +62,14 @@ export function ChatPanel({ onOpenResult }: { onOpenResult: (figurePath?: string
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
-    if (chatDraft) {
+    if (chatDraft && useStudioStore.getState().chatDraft === chatDraft) {
       setInput((prev) => (prev.trim() ? `${prev.trim()}\n${chatDraft}` : chatDraft));
       setChatDraft("");
     }
   }, [chatDraft, setChatDraft]);
 
   useEffect(() => {
-    if (!pendingChatMention) return;
+    if (!pendingChatMention || useStudioStore.getState().pendingChatMention !== pendingChatMention) return;
     const token = pendingChatMention.text;
     const el = textareaRef.current;
     setInput((prev) => {
@@ -142,13 +143,10 @@ export function ChatPanel({ onOpenResult }: { onOpenResult: (figurePath?: string
   const handleSend = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const text = input.trim();
-    if (!text) return;
+    if (!text || useStudioStore.getState().busy) return;
     setInput("");
-    if (waiting) {
-      await replyCheckpoint(text);
-    } else {
-      await sendMessage(text);
-    }
+    const sent = waiting ? await replyCheckpoint(text) : await sendMessage(text);
+    if (!sent) setInput((current) => current || text);
   };
 
   const completedSteps = plan.steps.filter((s) => s.status === "completed").length;
@@ -405,7 +403,8 @@ export function ChatPanel({ onOpenResult }: { onOpenResult: (figurePath?: string
             )}
             {selectedFids.length > 0 && (
               <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
-                FID x{selectedFids.length}
+                {layers.find((l) => l.id === activeLayerId)?.name} · 已选 {selectedFids.length} 项
+                {layers.some((l) => l.id === activeLayerId && !(selectedLayerPaths.length ? selectedLayerPaths.includes(l.path) : l.visible)) && "（未参与）"}
                 <button onClick={() => setSelectedFids([])} className="hover:text-rose-600 cursor-pointer">
                   <X className="w-3 h-3" />
                 </button>
@@ -489,6 +488,7 @@ export function ChatPanel({ onOpenResult }: { onOpenResult: (figurePath?: string
             }
           }}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (mentionState && mentionCandidates.length > 0) {
               if (e.key === "ArrowDown") {
                 e.preventDefault();

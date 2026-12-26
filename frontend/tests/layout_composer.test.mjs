@@ -73,10 +73,17 @@ test("buildLayoutComposerPrompt handles none styles, no title, no graticule, and
     basemap: "offline",
     basemapLabels: true,
     hillshadeOverlay: false,
-    targetLayers: [],
+    targetLayers: ["/tmp/points.geojson", "/tmp/lulc.tif"],
+    targetLayerSummaries: [
+      { path: "/tmp/points.geojson", name: "pts", kind: "vector", styleField: "score", vectorColormap: "vik" },
+      { path: "/tmp/lulc.tif", name: "lulc", kind: "raster", band: 2, colormap: "pub_lulc" },
+    ],
     canvasPreset: "elsevier_double",
   });
   assert.match(autoPrompt, /配色方式：由 AI 按数据类型自动选用科学色带/);
+  assert.doesNotMatch(autoPrompt, /vik|pub_lulc/);
+  assert.match(autoPrompt, /字段=score/);
+  assert.match(autoPrompt, /波段=2/);
   assert.match(autoPrompt, /Elsevier 双栏 \(190 mm\)/);
 });
 
@@ -97,7 +104,7 @@ test("LayoutComposerForm syncs defaults from preferences and renders simplified 
         tianditu_token: "",
       },
       hasOptedInRasterColormap: true,
-      optedInLayers: [{ name: "dem.tif", kind: "raster", colormap: "viridis" }],
+      optedInLayers: [{ path: "/tmp/dem.tif", name: "dem.tif", kind: "raster", colormap: "viridis" }],
       onSubmitPrompt: () => {},
     })
   );
@@ -115,4 +122,48 @@ test("LayoutComposerForm syncs defaults from preferences and renders simplified 
   assert.match(html, /<option value="none" selected="">无<\/option>/);
   // Title input hidden when show_title is false
   assert.doesNotMatch(html, /留空则按数据自动命名/);
+});
+
+test("the local recipe sends styles and the owner's FIDs but no preview data", async () => {
+  const { sheetLimitation, sheetLayer } = await server.ssrLoadModule("/src/utils/localSheet.ts");
+  const layer = { id: "a", path: "/demo.geojson", name: "Demo", kind: "vector", opacity: 0.7,
+    styleField: "value", vectorStyleMode: "graduated", vectorColormap: "vik", breaks: [1, 2, 3],
+    palette: ["#442200", "#882211"], geojson: { features: [{}] }, rasterUrl: "preview" };
+  assert.equal(sheetLimitation([layer], "EPSG:4326"), null);
+  assert.match(sheetLimitation([layer, layer], "EPSG:4326"), /一个专题/);
+  assert.match(sheetLimitation([{...layer, kind:"raster", band:0}], "EPSG:4326"), /RGB/);
+  const recipe = sheetLayer(layer, "a", [0, 2]);
+  assert.deepEqual(recipe.breaks, [1, 2, 3]);
+  assert.deepEqual(recipe.fids, [0, 2]);
+  assert.deepEqual(sheetLayer({ ...layer, vectorStyleMode: "continuous", vectorRange: [0, 20] }, "a", [2]).value_range, [0, 20]);
+  assert.deepEqual(sheetLayer(layer, "b", [0, 2]).fids, []);
+  assert.equal(recipe.geojson, undefined);
+  assert.equal(recipe.rasterUrl, undefined);
+});
+
+test("guided requests reference workspace layer order without repeating file paths or CRS definitions", () => {
+  const prompt = buildLayoutComposerPrompt({ skeleton: "thematic", palette: "auto", title: "A", showTitle: true,
+    showGraticule: true, northStyle: "none", scaleStyle: "none", lang: "英文", includeBasemap: false,
+    targetLayers: ["/my/long/path.geojson"], targetCrs: "EPSG:3857",
+    targetLayerSummaries: [{kind:"vector",path:"/my/long/path.geojson",name:"Points", styleField:"score"}] });
+  assert.match(prompt, /selected_layers/);
+  assert.match(prompt, /字段=score/);
+  assert.doesNotMatch(prompt, /long|3857/);
+});
+
+test("assisted layout is explicit, preview is opt-in and local rendering works without credentials", () => {
+  const form = (credentials, localReason) => renderToStaticMarkup(createElement(LayoutComposerForm, {
+    credentials, localReason, onConnect: () => {}, onSubmitPrompt: () => {}, onRenderLocal: () => assert.fail("automatic call"),
+  }));
+  const local = form({ configured: false });
+  assert.match(local, /连接模型/);
+  assert.match(local, /本地出图 · 0 Token/);
+  assert.doesNotMatch(local, /1 次调用/);
+  const settings = { configured: true, model: "Test", supports_images: true };
+  const enabled = form(settings);
+  assert.match(enabled, /仅发送版面摘要给 Test/);
+  assert.match(enabled, /AI 首轮排版 · 1 次调用/);
+  assert.match(enabled, /附带缩略图/);
+  assert.doesNotMatch(form({ ...settings, supports_images: false }), /附带缩略图/);
+  assert.doesNotMatch(form(settings, "多专题"), /1 次调用|本地出图 · 0 Token/);
 });

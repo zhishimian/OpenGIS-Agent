@@ -396,3 +396,43 @@ test("pointShape marker and raster vcenter pass through workspace_context", asyn
   assert.equal(ctx.layer_colormaps[0].vcenter, 0);
   assert.equal(ctx.layer_styles[0].marker, "^");
 });
+
+test("paper size and DPI edits participate in undo and redo even with identical elements", () => {
+  const spec = makeSampleSpec();
+  const next = coords.cloneSpec(spec);
+  next.canvas.dpi = 600;
+  next.canvas.width_mm = 150;
+  const history = coords.commitLayoutChange(coords.createLayoutHistory(spec), next);
+  assert.equal(history.past.length, 1);
+  const prev = coords.undoLayout(history);
+  assert.deepEqual(prev.present.canvas, spec.canvas);
+  assert.deepEqual(coords.redoLayout(prev).present.canvas, next.canvas);
+});
+
+test("drag checks exclude map frames, shapes and hidden items and follow the live position", () => {
+  const spec = makeSampleSpec();
+  const items = coords.listEditableElements(spec);
+  items.push({ ...items[1], key: "shape_annotation:box", kind: "shape_annotation", bbox: spec.elements.legend.bbox });
+  assert.deepEqual(coords.findLayoutConflicts(items, "title"), []);
+  assert.deepEqual(coords.findLayoutConflicts(items, "title", spec.elements.north_arrow.bbox), []);
+  assert.deepEqual(coords.findLayoutConflicts(items, "panel:main"), []);
+  assert.deepEqual(coords.findLayoutConflicts(items, "title", spec.elements.legend.bbox).map((item) => item.key), ["legend"]);
+  spec.elements.title.bbox = spec.elements.legend.bbox;
+  const html = renderToStaticMarkup(createElement(LayoutEditorOverlay, { spec, selectedKey: "title" }));
+  assert.match(html, /可能与图例重叠/);
+});
+
+test("the first-pass record stays distinct from latest render diagnostics", async () => {
+  const { LayoutQuality } = await server.ssrLoadModule("/src/components/LayoutQuality.tsx");
+  const html = (figure) => renderToStaticMarkup(createElement(LayoutQuality, { figure, compact: true }));
+  assert.match(html({}), /暂无版面质检结果/);
+  const report = { status: "applied", changed: ["title"], tokens: 255, model: "test", preview: false, note: "检查图例" };
+  const warnings = html({ layout_review: report, layout_diagnostics: { hygiene: {
+    text_overlap_warning: true, text_overlaps: ["AAA + BBB"], legend_overlap_warning: true, clipped_text_warning: false
+  } } });
+  assert.match(warnings, /已调整主标题/);
+  assert.match(warnings, /仅摘要 · 255 Token/);
+  assert.match(warnings, /2 项需复核/);
+  assert.match(warnings, /文字重叠.*AAA .* BBB.*图例遮挡/);
+  assert.match(html({ layout_review: { status: "rejected" } }), /未通过复检，已保留原稿/);
+});

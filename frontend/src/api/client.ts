@@ -5,6 +5,8 @@ import type {
   FigureItem,
   IdentifyResult,
   LayoutInfoResponse,
+  LayoutReview,
+  UsageStats,
   LayoutRenderResponse,
   LayoutSpec,
   OpenedLayoutProject,
@@ -83,12 +85,12 @@ export async function apiFetch<T = any>(path: string, init: RequestInit = {}): P
   const res = await fetch(`${conn.baseUrl}${path}`, { ...init, headers });
   if (!res.ok) {
     let msg = `HTTP ${res.status}`;
+    const body = await res.text();
     try {
-      const payload = await res.json();
+      const payload = JSON.parse(body);
       if (payload?.detail) msg = String(payload.detail);
     } catch {
-      const text = await res.text();
-      if (text) msg = text;
+      if (body && !body.trimStart().startsWith("<")) msg = body.slice(0, 250);
     }
     throw new Error(msg);
   }
@@ -157,6 +159,10 @@ export const api = {
     }>("/api/spatial/crs/validate", {
       method: "POST",
       body: JSON.stringify(payload),
+    }),
+  projectCursor: (payload: { crs: string; lon: number; lat: number }, signal: AbortSignal) =>
+    apiFetch<{ x: number; y: number; unit: string }>("/api/spatial/crs/cursor", {
+      method: "POST", body: JSON.stringify(payload), signal,
     }),
   previewCrs: (payload: { crs: string; study_bbox_wgs84?: [number, number, number, number] | null }) =>
     apiFetch<{
@@ -239,8 +245,10 @@ export const api = {
       order?: string;
       query?: string;
       stats_field?: string;
+      stats_only?: boolean;
       classify_method?: string;
       num_classes?: number;
+      signal?: AbortSignal;
     } = {}
   ) =>
     apiFetch<any>(
@@ -252,10 +260,16 @@ export const api = {
         ...(opts.order ? { order: opts.order } : {}),
         ...(opts.query ? { query: opts.query } : {}),
         ...(opts.stats_field ? { stats_field: opts.stats_field } : {}),
+        ...(opts.stats_only ? { stats_only: "true" } : {}),
         ...(opts.classify_method ? { classify_method: opts.classify_method } : {}),
         ...(opts.num_classes !== undefined ? { num_classes: String(opts.num_classes) } : {}),
-      }).toString()}`
+      }).toString()}`,
+      { signal: opts.signal }
     ),
+  renderThematic: (payload: Record<string, unknown>) =>
+    apiFetch<{ figure_dir: string; elapsed_ms: number; layout_review?: LayoutReview; usage?: UsageStats }>("/api/figures/thematic", {
+      method: "POST", body: JSON.stringify(payload),
+    }),
   listFigures: (sessionId: string) =>
     apiFetch<{ session_id: string; figures: FigureItem[] }>(`/api/figures/${encodeURIComponent(sessionId)}`),
   getFigureLayout: (params: { figure_dir?: string; path?: string }) =>

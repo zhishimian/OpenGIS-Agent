@@ -2,6 +2,7 @@ import { X } from "lucide-react";
 import { useStudioStore } from "../store/useStudioStore";
 import { ChatPanel } from "./ChatPanel";
 import { LayoutComposerPane } from "./LayoutComposerPane";
+import { PanelBoundary } from "./PanelBoundary";
 import { SymbologyPane } from "./SymbologyPane";
 import type { RightPaneTab } from "../types/studio";
 
@@ -11,8 +12,8 @@ const TABS: Array<{ id: RightPaneTab; label: string }> = [
   { id: "layout", label: "辅助出图" },
 ];
 
-export function RightDock({ onOpenResult }: { onOpenResult: (figurePath?: string) => void }) {
-  const { rightPaneTab, setRightPaneTab, setRightPaneOpen } = useStudioStore();
+export function RightDock({ onOpenResult }: { onOpenResult: (figurePath?: string, edit?: boolean) => void }) {
+  const { rightPaneTab, activeLayerId, setRightPaneTab, setRightPaneOpen } = useStudioStore();
 
   return (
     <aside className="studio-right" aria-label="右侧工具与对话面板">
@@ -40,9 +41,17 @@ export function RightDock({ onOpenResult }: { onOpenResult: (figurePath?: string
       </div>
 
       <div className="flex-1 min-h-0 flex flex-col">
-        {rightPaneTab === "chat" && <ChatPanel onOpenResult={onOpenResult} />}
-        {rightPaneTab === "symbology" && <SymbologyPane />}
-        {rightPaneTab === "layout" && <LayoutComposerPane />}
+        <div className={rightPaneTab === "chat" ? "flex flex-col flex-1 min-h-0" : "hidden"}>
+          <PanelBoundary name="对话">
+            <ChatPanel onOpenResult={onOpenResult} />
+          </PanelBoundary>
+        </div>
+        {rightPaneTab === "symbology" && <PanelBoundary key={activeLayerId} name="符号系统">
+          <SymbologyPane />
+        </PanelBoundary>}
+        <div className={rightPaneTab === "layout" ? "flex-1 min-h-0" : "hidden"}>
+          <PanelBoundary name="辅助出图"><LayoutComposerPane onOpenResult={onOpenResult} /></PanelBoundary>
+        </div>
       </div>
     </aside>
   );

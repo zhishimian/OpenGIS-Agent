@@ -98,6 +98,7 @@ def test_session_layers_and_attached_files_persist_across_restart(tmp_path: Path
                     "opacity": 0.85,
                     "band": 1,
                     "colormap": "pub_lulc",
+                    "vcenter": 0,
                     "order": 1,
                     "useColormapForExport": True,
                 },
@@ -143,6 +144,7 @@ def test_session_layers_and_attached_files_persist_across_restart(tmp_path: Path
     assert layers[1]["path"] == str(ext_raster.resolve())
     assert layers[1]["role"] == "input"
     assert layers[1]["colormap"] == "pub_lulc"
+    assert layers[1]["vcenter"] == 0
     assert layers[1]["useColormapForExport"] is True
 
     # Re-authorized external raster can be queried with zero 403

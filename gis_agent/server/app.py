@@ -21,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 import uvicorn
 
+from gis_agent.persistence.sessions import SessionStore
 from gis_agent.server.figure_service import FigureService
 from gis_agent.server.session_manager import SessionManager
 from gis_agent.server.spatial_service import SpatialService
@@ -110,10 +111,51 @@ class CrsPreviewReq(BaseModel):
     study_bbox_wgs84: list[float] | None = None
 
 
+class CursorReq(BaseModel):
+    crs: str = Field(min_length=1, max_length=32768)
+    lon: float
+    lat: float
+
+
 class ReprojectReq(BaseModel):
     path: str
     target_crs: str
     session_id: str | None = None
+
+
+class ThematicLayer(BaseModel):
+    path: str
+    kind: Literal["vector", "raster"]
+    name: str = Field(max_length=256)
+    opacity: float = Field(default=1, ge=0, le=1)
+    color: str = "#0f766e"
+    mode: Literal["single", "unique", "graduated", "continuous"] = "single"
+    field: str | None = None
+    fids: list[int] = Field(default_factory=list)
+    categories: list[str] = Field(default_factory=list, max_length=32)
+    breaks: list[float] = Field(default_factory=list, max_length=13)
+    value_range: tuple[float, float] | None = None
+    palette: list[str] = Field(default_factory=list, max_length=256)
+    marker: Literal["o", "s", "^", "D", "*", "P"] = "o"
+    size: float = Field(default=5, gt=0, le=100)
+    stroke: str = "#ffffff"
+    stroke_width: float = Field(default=1, ge=0, le=10)
+    band: int = Field(default=1, ge=1)
+    colormap: str = "viridis"
+    vcenter: float | None = None
+
+
+class ThematicReq(BaseModel):
+    session_id: str
+    first_pass: Literal["none", "summary", "preview"] = "none"
+    layers: list[ThematicLayer] = Field(min_length=1, max_length=32)
+    crs: str = Field(min_length=1, max_length=32768)
+    width_mm: float = Field(default=183, ge=55, le=420)
+    height_mm: float | None = Field(default=None, ge=55, le=420)
+    title: str = Field(default="", max_length=300)
+    graticule: bool = True
+    north: Literal["compass_star", "sleek_needle", "chevron", "line_arrow", "none"] = "compass_star"
+    scale: Literal["cartographic", "ticked", "double_box", "none"] = "cartographic"
 
 
 class LayoutRenderReq(BaseModel):
@@ -513,6 +555,7 @@ def create_app(
         order: str = "asc",
         query: str | None = None,
         stats_field: str | None = None,
+        stats_only: bool = False,
         classify_method: str | None = None,
         num_classes: int | None = None,
         vcenter: float | None = None,
@@ -526,6 +569,7 @@ def create_app(
                 order=order,
                 query=query,
                 stats_field=stats_field,
+                stats_only=stats_only,
                 classify_method=classify_method,
                 num_classes=num_classes,
                 vcenter=vcenter,
@@ -535,6 +579,10 @@ def create_app(
     @app.post("/api/spatial/crs/validate")
     def spatial_validate_crs(req: CrsValidateReq) -> dict[str, Any]:
         return _guard_http(lambda: spatial.validate_crs(req.crs, lon=req.lon, lat=req.lat))
+
+    @app.post("/api/spatial/crs/cursor")
+    def spatial_cursor(req: CursorReq) -> dict[str, Any]:
+        return _guard_http(lambda: spatial.project_cursor(req.crs, req.lon, req.lat))
 
     @app.post("/api/spatial/crs/preview")
     def spatial_preview_crs(req: CrsPreviewReq) -> dict[str, Any]:
@@ -552,6 +600,40 @@ def create_app(
             cfg = workspace.load_config()
             out_dir = (cfg.output_root / req.session_id) if req.session_id else (cfg.output_root / "reprojected")
             return spatial.reproject_layer(uri, target_crs=req.target_crs, output_dir=out_dir)
+
+        return _guard_http(run)
+
+    @app.post("/api/figures/thematic")
+    def thematic_map(req: ThematicReq) -> dict[str, Any]:
+        def run():
+            cfg = workspace.load_config()
+            session = SessionStore(cfg.session_root, req.session_id)
+            if not session.path.is_file():
+                raise FileNotFoundError("请先打开会话。")
+            recipe = req.model_dump(exclude={"session_id", "first_pass"})
+            if sum(layer.kind == "raster" or layer.mode != "single" for layer in req.layers) > 1:
+                raise ValueError("本地模板支持一个专题图层，可叠加单色矢量图层。")
+            for layer in recipe["layers"]:
+                layer["path"] = _auth_uri(layer["path"])
+                if layer["kind"] == "raster":
+                    if layer["fids"] or layer["mode"] != "single":
+                        raise ValueError("栅格仅支持连续单波段。")
+                    continue
+                if layer["mode"] != "single" and (not layer["field"] or not layer["palette"]):
+                    raise ValueError("请先设置符号字段与色带。")
+                edges = layer["breaks"]
+                if layer["mode"] == "graduated" and (len(edges) < 2 or len(layer["palette"]) < len(edges) - 1
+                        or edges != sorted(edges)):
+                    raise ValueError("分级断点或色带不完整。")
+                if layer["mode"] == "unique" and not layer["categories"]:
+                    raise ValueError("唯一值类别为空。")
+                if layer["mode"] == "continuous" and len(layer["palette"]) < 2:
+                    raise ValueError("连续色带至少需要两种颜色。")
+                if layer["value_range"] and layer["value_range"][0] > layer["value_range"][1]:
+                    raise ValueError("连续色带的最小值不能大于最大值。")
+            if req.first_pass == "none":
+                return figures.render_thematic(cfg.output_root / session.session_id, recipe)
+            return manager.review_thematic(cfg, session, recipe, preview=req.first_pass == "preview")
 
         return _guard_http(run)
 
@@ -630,7 +712,7 @@ def create_app(
     def open_layout(req: LayoutOpenReq) -> dict[str, Any]:
         def run():
             auth_path = workspace.authorize_path(req.path)
-            return figures.open_layout_project(auth_path)
+            return figures.open_layout_project(auth_path, authorize_path=workspace.authorize_path)
 
         return _guard_http(run)
 

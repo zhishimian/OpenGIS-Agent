@@ -11,6 +11,7 @@ license = { text = "MIT" }
 requires-python = ">=3.11"
 dependencies = [
     "httpx>=0.27",
+    "requests>=2.31",
     "openai>=1.50",
     "jinja2>=3.1",
     "python-dotenv>=1.0",
@@ -26,6 +27,22 @@ cli = [
 ]
 vision = [
     "pillow>=10.0",
+]
+cartography = [
+    "pillow>=10.0",
+    "numpy>=2.0",
+    "scipy>=1.13",
+    "pandas>=2.2",
+    "shapely>=2.0",
+    "pyproj>=3.6",
+    "pyogrio>=0.10",
+    "rasterio>=1.4",
+    "geopandas>=1.0",
+    "matplotlib>=3.9",
+    "cartopy>=0.23",
+    "cmcrameri>=1.9",
+    "matplotlib-scalebar>=0.8",
+    "adjustText>=1.2",
 ]
 geo = [
     "pillow>=10.0",
@@ -77,6 +94,8 @@ opengis-server = "gis_agent.server.app:main"
 packages = ["gis_agent"]
 
 [tool.pytest.ini_options]
+# Exclude embedded Python packages from collection after a desktop build.
+testpaths = ["tests", "benchmarks"]
 markers = [
     "slow: tests requiring external QGIS subprocesses, heavy assets, or slow multi-process runs",
     "live: tests calling real external LLM APIs",

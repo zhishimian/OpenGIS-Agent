@@ -1,20 +1,29 @@
-import { useState } from "react";
-import { Palette } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Palette, Plus, Save, Trash2 } from "lucide-react";
 import { useStudioStore } from "../store/useStudioStore";
 import { CRS_GROUPS, CRS_PRESETS } from "../utils/crsPresets";
 import type { LayerItem, RasterClassifyMethod, VectorClassifyMethod, VectorStyleMode } from "../types/studio";
 import {
   CONTINUOUS_RASTER_RAMPS,
+  createCustomRampId,
+  deleteCustomRasterRamp,
   DISCRETE_RASTER_RAMPS,
+  getContinuousCss,
+  getCustomRampStops,
+  getDiscreteColors,
   RAMP_CATEGORY_TABS,
   RASTER_CLASSIFY_METHODS,
+  readCustomRasterRamps,
+  saveCustomRasterRamp,
   isDiscreteColormap,
   stripCmapReverse,
+  supportsRasterCenter,
   type RampCategory,
 } from "../utils/rasterPalettes";
 import {
   VECTOR_CLASSIFY_METHODS,
   VECTOR_STYLE_MODES,
+  normalizeVectorBreaks,
   resolveVectorPalette,
   resolveVectorStyleMode,
 } from "../utils/vectorSymbology";
@@ -44,7 +53,20 @@ function PalettePicker({
   onPick: (id: string) => void;
 }) {
   const [catTab, setCatTab] = useState<"all" | RampCategory>(initialTab);
+  const [customEditorOpen, setCustomEditorOpen] = useState(() => Boolean(getCustomRampStops(activeId)));
+  const [customLabel, setCustomLabel] = useState("我的色带");
+  const [customStops, setCustomStops] = useState<string[]>(() => getCustomRampStops(activeId) ?? ["#1D4ED8", "#F8FAFC", "#DC2626"]);
+  const [savedRamps, setSavedRamps] = useState(readCustomRasterRamps);
   const { base: activeBase, reversed: isReversed } = stripCmapReverse(activeId);
+  const activeCustomStops = getCustomRampStops(activeId);
+  useEffect(() => {
+    if (activeCustomStops) {
+      setCustomStops(activeCustomStops);
+      setCustomEditorOpen(true);
+      const saved = readCustomRasterRamps().find((ramp) => ramp.id === activeBase);
+      if (saved) setCustomLabel(saved.label);
+    }
+  }, [activeId]);
   const tabs = allowQualitative ? RAMP_CATEGORY_TABS : RAMP_CATEGORY_TABS.filter((t) => t.id !== "qualitative");
   const continuousGroups = CATEGORY_GROUP_META.filter((g) => catTab === "all" || catTab === g.id)
     .map((g) => ({
@@ -92,6 +114,119 @@ function PalettePicker({
       </div>
 
       <div className="max-h-60 overflow-y-auto space-y-3 pr-0.5">
+        <section className="rounded border border-[#e7ece9] bg-[#f8faf9] p-2 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              aria-expanded={customEditorOpen}
+              onClick={() => setCustomEditorOpen((open) => !open)}
+              className="text-[11px] font-medium text-[#172126] hover:text-[#0f766e]"
+            >
+              {customEditorOpen ? "收起自定义色带" : "编辑自定义色带"}
+            </button>
+            <div className="w-24 h-3 rounded-[2px] border border-[#cbd5d0]" style={{ background: getContinuousCss((createCustomRampId(customStops) ?? "viridis") + (isReversed ? "_r" : "")) }} />
+          </div>
+          {customEditorOpen && (
+            <div className="space-y-2">
+              <div className="space-y-1">
+                {customStops.map((stop, index) => (
+                  <div key={index} className="flex items-center gap-2">
+                    <span className="w-12 text-[10px] text-[#6c7b82]">{index === 0 ? "低值" : index === customStops.length - 1 ? "高值" : `色标 ${index}`}</span>
+                    <input
+                      type="color"
+                      aria-label={`色带颜色 ${index + 1}`}
+                      value={stop}
+                      onChange={(event) => {
+                        const hex = event.target.value.toUpperCase();
+                        setCustomStops((current) => current.map((color, i) => i === index ? hex : color));
+                      }}
+                      className="w-7 h-6 p-0.5 rounded border border-[#d8e0dc] bg-white cursor-pointer"
+                    />
+                    <span className="flex-1 font-mono text-[10px] text-[#6c7b82]">{stop}</span>
+                    <button
+                      type="button"
+                      aria-label={`删除色标 ${index + 1}`}
+                      disabled={customStops.length <= 2}
+                      onClick={() => setCustomStops((current) => current.filter((_, i) => i !== index))}
+                      className="p-1 rounded text-[#849299] hover:bg-white hover:text-rose-600 disabled:opacity-35"
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={customStops.length >= 8}
+                  onClick={() => setCustomStops((current) => [...current.slice(0, -1), "#7C9B92", current[current.length - 1]])}
+                  className="h-6 px-2 rounded border border-[#d8e0dc] bg-white text-[10px] text-[#4b5b63] flex items-center gap-1 disabled:opacity-40"
+                >
+                  <Plus size={11} /> 添加色标
+                </button>
+                <input
+                  value={customLabel}
+                  onChange={(event) => setCustomLabel(event.target.value)}
+                  aria-label="自定义色带名称"
+                  maxLength={40}
+                  placeholder="色带名称"
+                  className="min-w-0 flex-1 h-6 px-1.5 rounded border border-[#d8e0dc] bg-white text-[10px]"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const ramp = saveCustomRasterRamp(customLabel, customStops);
+                    if (!ramp) {
+                      useStudioStore.getState().setToast("本地保存失败，可点击“仅应用到当前图层”。");
+                      return;
+                    }
+                    setSavedRamps(readCustomRasterRamps());
+                    onPick(isReversed ? ramp.id + "_r" : ramp.id);
+                  }}
+                  className="h-6 px-2 rounded bg-[#0f766e] text-white text-[10px] flex items-center gap-1"
+                >
+                  <Save size={11} /> 应用并保存
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const id = createCustomRampId(customStops);
+                  if (id) onPick(isReversed ? id + "_r" : id);
+                }}
+                className="text-[10px] text-[#0f766e] hover:underline"
+              >
+                仅应用到当前图层
+              </button>
+            </div>
+          )}
+          {savedRamps.length > 0 && (
+            <div className="border-t border-[#e7ece9] pt-2 space-y-1">
+              <div className="text-[10px] font-medium text-[#6c7b82]">我的色带</div>
+              {savedRamps.map((ramp) => (
+                <div key={ramp.id} className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => { setCustomStops(ramp.stops); setCustomLabel(ramp.label); onPick(isReversed ? ramp.id + "_r" : ramp.id); }}
+                    className={`min-w-0 flex-1 flex items-center gap-2 p-1 rounded text-left border ${activeBase === ramp.id ? "bg-[#eaf5f3] border-[#99d5cd]" : "border-transparent hover:bg-white"}`}
+                  >
+                    <span className="flex-1 h-2.5 rounded-[2px] border border-[#cbd5d0]" style={{ background: getContinuousCss(isReversed ? ramp.id + "_r" : ramp.id) }} />
+                    <span className="w-20 truncate text-[10px] text-[#172126]">{ramp.label}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`删除色带 ${ramp.label}`}
+                    onClick={() => setSavedRamps(deleteCustomRasterRamp(ramp.id))}
+                    className="p-1 rounded text-[#849299] hover:bg-white hover:text-rose-600"
+                  >
+                    <Trash2 size={11} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
         {continuousGroups.map((group) => (
           <div key={group.id} className="space-y-1">
             <div className="text-[11px] font-medium text-[#6c7b82]">{group.label}</div>
@@ -108,7 +243,7 @@ function PalettePicker({
                       active ? "bg-[#eaf5f3] border-[#99d5cd]" : "border-transparent hover:bg-[#f8faf9]"
                     }`}
                   >
-                    <div className="flex-1 h-3 rounded-[2px] border border-[#cbd5d0]" style={{ background: r.css }} />
+                    <div className="flex-1 h-3 rounded-[2px] border border-[#cbd5d0]" style={{ background: getContinuousCss(displayId) }} />
                     <span className="w-24 text-left text-[11px] text-[#172126] truncate">{r.label}</span>
                   </button>
                 );
@@ -122,18 +257,19 @@ function PalettePicker({
             <div className="text-[11px] font-medium text-[#6c7b82]">离散 / 分类色带</div>
             <div className="space-y-1">
               {DISCRETE_RASTER_RAMPS.map((r) => {
-                const active = activeId === r.id;
+                const active = activeBase === r.id;
+                const displayId = isReversed ? r.id + "_r" : r.id;
                 return (
                   <button
                     key={r.id}
                     type="button"
-                    onClick={() => onPick(r.id)}
+                    onClick={() => onPick(displayId)}
                     className={`w-full flex items-center gap-2 p-1.5 rounded border cursor-pointer ${
                       active ? "bg-[#eaf5f3] border-[#99d5cd]" : "border-transparent hover:bg-[#f8faf9]"
                     }`}
                   >
                     <div className="flex-1 h-3 rounded-[2px] flex overflow-hidden border border-[#cbd5d0]">
-                      {r.colors.map((c, i) => (
+                      {(getDiscreteColors(displayId) ?? r.colors).map((c, i) => (
                         <span key={i} className="flex-1 h-full" style={{ background: c }} />
                       ))}
                     </div>
@@ -149,12 +285,118 @@ function PalettePicker({
   );
 }
 
+function formatBreakValue(value: number): string {
+  return Number.isFinite(value) ? String(value) : "…";
+}
+
+function GraduatedBreaksEditor({
+  breaks,
+  palette,
+  onApply,
+}: {
+  breaks: number[];
+  palette: string[];
+  onApply: (breaks: number[]) => void;
+}) {
+  // Each layer, field and set of edges owns its draft from the first render.
+  const [draft, setDraft] = useState(() => breaks.slice(1, -1).map(String));
+
+  if (breaks.length < 2 || !breaks.every(Number.isFinite)) {
+    return (
+      <div className="p-2 rounded border border-[#e7ece9] bg-[#f8faf9] text-[11px] text-[#6c7b82]">
+        选择数值字段后显示分级阈值
+      </div>
+    );
+  }
+
+  const edges = [breaks[0], ...draft.map((value) => (value.trim() ? Number(value) : Number.NaN)), breaks[breaks.length - 1]];
+  const valid =
+    edges.length === breaks.length &&
+    edges.every(Number.isFinite) &&
+    edges.every((value, index) => index === 0 || value > edges[index - 1] ||
+      (index === edges.length - 1 && value === edges[index - 1] && value === breaks[index - 1]));
+  const classCount = breaks.length - 1;
+  const changed = draft.some((v, i) => v !== String(breaks[i + 1]));
+  if (classCount === 1) {
+    return <div className="flex items-center gap-2 text-[11px] text-[#4b5b63]">
+      <span className="w-3 h-3 rounded-sm" style={{ background: palette[0] }} />
+      {breaks[0] === breaks[1] ? "唯一数值 " + breaks[0] : "分级范围 " + breaks[0] + " 至 " + breaks[1]}（1 级）
+    </div>;
+  }
+
+  return (
+    <div className="p-2 rounded border border-[#e7ece9] bg-[#f8faf9] space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <div className="text-[11px] font-medium text-[#4b5b63]">分级阈值</div>
+          <div className="text-[10px] text-[#849299] tabular">数据范围 {formatBreakValue(breaks[0])} 至 {formatBreakValue(breaks[breaks.length - 1])}</div>
+        </div>
+        <span className="text-[10px] text-[#849299]">{classCount} 级</span>
+      </div>
+      <div className="space-y-1">
+        {Array.from({ length: classCount }, (_, index) => {
+          const start = edges[index];
+          const end = edges[index + 1];
+          const last = index === classCount - 1;
+          const rangeLabel = last && start === end ? "= " + formatBreakValue(end)
+            : formatBreakValue(start) + " ≤ x " + (last ? "≤ " : "< ") + formatBreakValue(end);
+          return (
+            <div key={index} className="grid grid-cols-[12px_1fr_92px] items-center gap-1.5 text-[10px]">
+              <span className="h-3 rounded-[2px] border border-black/10" style={{ background: palette[index % palette.length] || "#94a3b8" }} />
+              <span className="text-[#4b5b63] tabular truncate" title={rangeLabel}>
+                {rangeLabel}
+              </span>
+              {index < classCount - 1 ? (
+                <input
+                  type="number"
+                  step="any"
+                  aria-label={"第 " + (index + 1) + " 级与第 " + (index + 2) + " 级之间的阈值"}
+                  value={draft[index] ?? ""}
+                  onChange={(event) => {
+                    const next = [...draft];
+                    next[index] = event.target.value;
+                    setDraft(next);
+                  }}
+                  className="w-full h-6 px-1.5 rounded border border-[#d8e0dc] bg-white text-right text-[10px] tabular"
+                />
+              ) : (
+                <span className="text-right text-[10px] text-[#849299]">最大值</span>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {!valid && <div role="alert" className="text-[10px] text-[#b42318]">阈值须在数据范围内，从小到大排列且不能重复。</div>}
+      <div className="flex justify-end gap-1.5">
+        <button
+          type="button"
+          disabled={!changed}
+          onClick={() => setDraft(breaks.slice(1, -1).map(String))}
+          className="px-2 py-1 rounded border border-[#d8e0dc] bg-white text-[10px] text-[#4b5b63] cursor-pointer disabled:opacity-50"
+        >
+          重置
+        </button>
+        <button
+          type="button"
+          disabled={!valid || !changed}
+          onClick={() => onApply(edges)}
+          className="px-2 py-1 rounded bg-[#0f766e] text-white text-[10px] disabled:opacity-50 cursor-pointer"
+        >
+          应用阈值
+        </button>
+      </div>
+      <div className="text-[10px] leading-snug text-[#849299]">点击“应用阈值”更新地图。更换字段、分类方法或分级数会重新计算阈值。</div>
+    </div>
+  );
+}
+
 export function VectorSymbologySection({
   layer,
   onSetColor,
   onSetPointStyle,
   onUpdateVectorStyle,
   onSetVectorColormap,
+  onSetVectorBreaks,
   onToggleExport,
 }: {
   layer: Pick<
@@ -166,6 +408,8 @@ export function VectorSymbologySection({
     | "styleField"
     | "palette"
     | "vectorStyleMode"
+    | "vectorStatsState"
+    | "breaks"
     | "vectorClassifyMethod"
     | "vectorNumClasses"
     | "vectorCategories"
@@ -193,6 +437,7 @@ export function VectorSymbologySection({
     }
   ) => void | Promise<void>;
   onSetVectorColormap: (id: string, colormap: string) => void;
+  onSetVectorBreaks: (id: string, breaks: number[]) => void;
   onToggleExport: (id: string, enabled: boolean) => void;
 }) {
   const mode = resolveVectorStyleMode(layer);
@@ -203,6 +448,7 @@ export function VectorSymbologySection({
   const effClasses = layer.vectorNumClasses ?? 5;
   const activeColormap = layer.vectorColormap || (mode === "unique" ? "pub_lulc" : "nordic_snow");
   const previewPalette = resolveVectorPalette(layer);
+  const breaks = normalizeVectorBreaks(layer.breaks);
 
   return (
     <>
@@ -236,12 +482,21 @@ export function VectorSymbologySection({
             className="w-full h-7 px-2 rounded border border-[#d8e0dc] bg-white text-xs"
           >
             <option value="">请选择字段…</option>
-            {layer.fields.slice(0, 32).map((f) => (
+            {layer.fields.map((f) => (
               <option key={f} value={f}>
                 {f}
               </option>
             ))}
           </select>
+        </div>
+      )}
+
+      {layer.vectorStatsState && (
+        <div role="status" className="flex items-center justify-between gap-2 text-[11px] text-[#4b5b63]">
+          {layer.vectorStatsState === "loading" ? "正在计算字段统计…" : layer.vectorStatsState === "error"
+            ? <>字段统计失败，暂用单色显示。<button type="button" className="text-[#0f766e] underline"
+                onClick={() => void onUpdateVectorStyle(layer.id, {})}>重试</button></>
+            : mode === "unique" ? "该字段没有可用的分类值。" : "该字段没有可用数值，请更换字段或选择唯一值。"}
         </div>
       )}
 
@@ -281,10 +536,13 @@ export function VectorSymbologySection({
       {gtype.includes("point") && onSetPointStyle && (
         <div className="p-2 rounded border border-[#e7ece9] bg-[#f8faf9] space-y-1.5 text-[11px]">
           <div className="font-medium text-[#4b5b63]">点样式</div>
+          {mode === "continuous" && <div>连续色彩使用圆形点，切换渲染方式后恢复原形状。</div>}
+          {mode === "proportional" && <div>点大小由字段值决定。</div>}
           <div className="grid grid-cols-2 gap-1.5">
             <select
               aria-label="点形状"
-              value={layer.pointShape || "circle"}
+              disabled={mode === "continuous"}
+              value={mode === "continuous" ? "circle" : layer.pointShape || "circle"}
               onChange={(e) => onSetPointStyle(layer.id, { pointShape: e.target.value as LayerItem["pointShape"] })}
               className="h-7 px-1.5 rounded border border-[#d8e0dc] bg-white"
             >
@@ -298,6 +556,7 @@ export function VectorSymbologySection({
             <input
               type="number"
               aria-label="点大小"
+              disabled={mode === "proportional"}
               min={2}
               max={18}
               step={0.5}
@@ -383,6 +642,13 @@ export function VectorSymbologySection({
               </select>
             </div>
           </div>
+
+          {!layer.vectorStatsState && <GraduatedBreaksEditor
+            key={JSON.stringify([layer.id, layer.styleField, breaks])}
+            breaks={breaks}
+            palette={previewPalette}
+            onApply={(breaks) => onSetVectorBreaks(layer.id, breaks)}
+          />}
 
           <PalettePicker
             key="vector-graduated-picker"
@@ -557,17 +823,14 @@ export function RasterSymbologySection({
             ? effMethod === "continuous"
               ? "unique"
               : effMethod
-            : isQual
+            : isQual && effMethod === "unique"
               ? "continuous"
               : effMethod;
           onUpdateStyle(layer.id, layer.band, id, nextMethod, effClasses);
         }}
       />
 
-      {onSetVcenter &&
-        CONTINUOUS_RASTER_RAMPS.some(
-          (r) => r.id === stripCmapReverse(layer.colormap).base && r.category === "diverging"
-        ) && (
+      {onSetVcenter && supportsRasterCenter(layer.band, layer.colormap, effMethod) && (
         <div className="flex items-center justify-between gap-2 p-2 rounded border border-[#e7ece9] bg-[#f8faf9]">
           <label className="text-[11px] font-medium text-[#4b5b63] shrink-0">中心值 (vcenter)</label>
           <input
@@ -615,6 +878,7 @@ export function SymbologyPane() {
     setLayerColor,
     updateVectorStyle,
     setVectorColormap,
+    setVectorBreaks,
     setLayerUseStyleForExport,
     updateRasterStyle,
     setLayerUseColormapForExport,
@@ -757,17 +1021,20 @@ export function SymbologyPane() {
 
       {layer.kind === "vector" && (
         <VectorSymbologySection
+          key={layer.id}
           layer={layer}
           onSetColor={setLayerColor}
           onSetPointStyle={setLayerPointStyle}
           onUpdateVectorStyle={updateVectorStyle}
           onSetVectorColormap={setVectorColormap}
+          onSetVectorBreaks={setVectorBreaks}
           onToggleExport={setLayerUseStyleForExport}
         />
       )}
 
       {layer.kind === "raster" && (
         <RasterSymbologySection
+          key={layer.id}
           layer={layer}
           onUpdateStyle={updateRasterStyle}
           onToggleExport={setLayerUseColormapForExport}

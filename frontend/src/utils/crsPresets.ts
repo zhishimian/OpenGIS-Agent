@@ -145,3 +145,21 @@ export function formatCrsShortLabel(
   if (hit) return hit.shortLabel;
   return clean.length > 22 ? `${clean.slice(0, 20)}…` : clean;
 }
+
+/** Use one zone for the entire sheet, even when the pointer crosses a zone boundary. */
+export function resolveSheetCrs(crs: string, bounds: [number, number, number, number] | null): string {
+  if (crs.toLowerCase() !== "auto_utm" || !bounds) return crs;
+  const [w, s, e, n] = bounds;
+  const zone = Math.max(1, Math.min(60, Math.floor(((w + e) / 2 + 180) / 6) + 1));
+  return "EPSG:" + ((s + n >= 0 ? 32600 : 32700) + zone);
+}
+
+export function localCoordinates(crs: string, lon: number, lat: number): string | null {
+  if (crs.toUpperCase() === "EPSG:4326") return lon.toFixed(5) + "°, " + lat.toFixed(5) + "°";
+  if (crs.toUpperCase() === "EPSG:3857" && Math.abs(lat) < 90) {
+    const x = 6378137 * lon * Math.PI / 180;
+    const y = 6378137 * Math.asinh(Math.tan(lat * Math.PI / 180));
+    return x.toFixed(1) + ", " + y.toFixed(1) + " m";
+  }
+  return null;
+}

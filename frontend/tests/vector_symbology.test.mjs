@@ -187,7 +187,8 @@ test("buildWorkspaceContext emits layer_styles only for opted-in vectors", () =>
         style_mode: "graduated",
         field: "score",
         classify_method: "geometric",
-        num_classes: 5,
+        num_classes: 2,
+        breaks: [0, 50, 100],
         colormap: "vik",
         color: "#0f766e",
       },
@@ -195,4 +196,16 @@ test("buildWorkspaceContext emits layer_styles only for opted-in vectors", () =>
   } finally {
     useStudioStore.setState(prev, true);
   }
+});
+
+test("constant fields, repeated boundaries and non-circular symbols use valid MapLibre stops", () => {
+  const layer = { styleField: "x", vectorStyleMode: "graduated", palette: ["#000000", "#ffffff"], breaks: [4, 4] };
+  assert.equal(vec.buildVectorColorExpression(layer), "#000000");
+  const breaks = vec.normalizeVectorBreaks([0, 0, 1, 1, 1], [0, 1]);
+  assert.deepEqual(breaks, [0, 1, 1]);
+  assert.deepEqual(vec.buildVectorColorExpression({ ...layer, breaks }, color => "icon" + color),
+    ["step", ["to-number", ["get", "x"], 0], "icon#000000", 1, "icon#ffffff"]);
+  const tiny = vec.buildVectorColorExpression({ ...layer, vectorStyleMode: "continuous",
+    palette: ["#000000", "#808080", "#ffffff"], vectorRange: [1, 1 + Number.EPSILON] });
+  assert.deepEqual(tiny.slice(3), [1, "#000000", 1 + Number.EPSILON, "#ffffff"]);
 });

@@ -137,3 +137,27 @@ test("api.validateCrs and api.reprojectLayer issue expected POST requests", asyn
     globalThis.fetch = origFetch;
   }
 });
+
+test("sheet projection and pointer coordinates use a fixed UTM zone and signed axes", () => {
+  assert.equal(crsPresets.resolveSheetCrs("auto_utm", [117, 31, 121, 32]), "EPSG:32650");
+  assert.equal(crsPresets.resolveSheetCrs("auto_utm", [-80, -35, -76, -32]), "EPSG:32718");
+  assert.equal(crsPresets.resolveSheetCrs("auto_utm", null), "auto_utm");
+  assert.equal(crsPresets.localCoordinates("EPSG:4326", -75, -22), "-75.00000°, -22.00000°");
+  assert.equal(crsPresets.localCoordinates("EPSG:3857", 90, 0), "10018754.2, 0.0 m");
+});
+
+test("selection has an owner and unrelated FIDs never reach a cited layer", () => {
+  const previous = useStudioStore.getState();
+  const layers = ["river", "road"].map((id) => ({id, path: "/a.gpkg|layername=" + id, kind: "vector", visible: true}));
+  try {
+    useStudioStore.setState({layers, selectedLayerPaths: [], activeLayerId: "river", selectedFids: [7]});
+    const context = () => useStudioStore.getState().buildWorkspaceContext("auto");
+    assert.equal(context().selected_feature_layer, layers[0].path);
+    useStudioStore.setState({activeLayerId: "road", selectedFids: [7]});
+    assert.equal(context().selected_feature_layer, layers[1].path);
+    useStudioStore.setState({selectedLayerPaths: [layers[0].path]});
+    assert.deepEqual(context().selected_feature_ids, []);
+    assert.equal(context().selected_feature_layer, undefined);
+    assert.equal(context().visible_layers, undefined);
+  } finally { useStudioStore.setState(previous, true); }
+});

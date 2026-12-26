@@ -37,6 +37,7 @@ class WorkspaceContext:
     layer_colormaps: tuple[dict[str, Any], ...] = ()
     layer_styles: tuple[dict[str, Any], ...] = ()
     inherit_layout_spec_path: str | None = None
+    selected_feature_layer: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {}
@@ -46,6 +47,8 @@ class WorkspaceContext:
             payload["drawn_bbox_wgs84"] = list(self.drawn_bbox_wgs84)
         if self.selected_feature_ids:
             payload["selected_feature_ids"] = list(self.selected_feature_ids)
+            if self.selected_feature_layer:
+                payload["selected_feature_layer"] = self.selected_feature_layer
         if self.active_crs:
             payload["active_crs"] = self.active_crs
         if self.project_path:

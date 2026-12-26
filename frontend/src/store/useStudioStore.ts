@@ -7,9 +7,11 @@ import {
   normalizeLayerPath,
   sortLayersByCartography,
 } from "../utils/layerOrder";
-import { getDiscreteColors, getSteppedColors, isDiscreteColormap } from "../utils/rasterPalettes";
+import { normalizeVectorBreaks, resolveVectorStyleMode, vectorColors } from "../utils/vectorSymbology";
+import { isDiscreteColormap, supportsRasterCenter } from "../utils/rasterPalettes";
 import {
   formatCrsShortLabel,
+  resolveSheetCrs,
   loadCustomCrsPresets,
   saveCustomCrsPresets,
   type CrsPreset,
@@ -45,12 +47,14 @@ import type {
 } from "../types/studio";
 
 const LAYER_COLORS = ["#0f766e", "#1d4ed8", "#b45309", "#dc2626", "#7c3aed", "#0369a1"];
-const RAMP_PALETTES = ["#eff6ff", "#93c5fd", "#3b82f6", "#1d4ed8", "#1e3a8a"];
 
 const layerLoadSeq = new Map<string, number>();
 const pathLoadSeq = new Map<string, number>();
+const vectorRequests = new Map<string, AbortController>();
+const viewportRequests = new Map<string, symbol>();
 
 export type SettingsStep = 0 | 1 | 2;
+type ComposerPalette = "auto" | "follow_layers";
 
 interface StudioState {
   ready: boolean;
@@ -140,6 +144,12 @@ interface StudioState {
           | "vectorStyleMode"
           | "vectorClassifyMethod"
           | "vectorNumClasses"
+          | "breaks"
+          | "vcenter"
+          | "pointShape"
+          | "pointSize"
+          | "pointStrokeColor"
+          | "pointStrokeWidth"
           | "vectorCategories"
           | "vectorRange"
           | "vectorColormap"
@@ -153,6 +163,7 @@ interface StudioState {
   toggleLayerSolo: (id: string) => void;
   setLayerOpacity: (id: string, opacity: number) => void;
   moveLayer: (id: string, dir: -1 | 1) => void;
+  reorderLayer: (id: string, targetId: string, position: "before" | "after") => void;
   resetLayerOrder: () => void;
   removeLayer: (id: string) => void;
   zoomToLayer: (bbox: [number, number, number, number] | null) => void;
@@ -162,7 +173,7 @@ interface StudioState {
     bbox: [number, number, number, number],
     zoom: number,
     signal?: AbortSignal
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   highlightAttributeRow: (
     path: string,
     fid: number,
@@ -181,6 +192,7 @@ interface StudioState {
       colormap?: string;
     }
   ) => Promise<void>;
+  setVectorBreaks: (id: string, breaks: number[]) => void;
   setVectorColormap: (id: string, colormap: string) => void;
   setLayerUseStyleForExport: (id: string, enabled: boolean) => void;
   setLayerColor: (id: string, color: string) => void;
@@ -230,11 +242,11 @@ interface StudioState {
   setSelectedExecId: (id: string | null) => void;
   setSettingsOpen: (open: boolean, initialStep?: SettingsStep) => void;
   setToast: (msg: string | null) => void;
-  sendMessage: (text: string) => Promise<void>;
-  replyCheckpoint: (text: string, optionId?: string) => Promise<void>;
+  sendMessage: (text: string, palette?: ComposerPalette) => Promise<boolean>;
+  replyCheckpoint: (text: string, optionId?: string) => Promise<boolean>;
   stopRun: () => Promise<void>;
   cancelCheckpoint: () => Promise<void>;
-  buildWorkspaceContext: () => Record<string, any>;
+  buildWorkspaceContext: (palette?: ComposerPalette) => Record<string, any>;
 }
 
 let activeEventSource: EventSource | null = null;
@@ -246,7 +258,38 @@ let pendingHillshadeSaves = 0;
 let hillshadeRevision = 0;
 let savedHillshadeOverlay = false;
 let sessionLayersSaveTimer: ReturnType<typeof setTimeout> | null = null;
-let sessionLayersSaveTarget: string | null = null;
+let sessionSaveQueue: Promise<void> = Promise.resolve();
+let selectionRevision = 0;
+let switchingSession = false;
+let workspaceRevision = 0;
+let loadRevision = 0;
+const pendingRestores = new Map<string, SessionLayerRecord>();
+const restoreRanks = new Map<string, number>();
+const removedPaths = new Set<string>();
+
+function clearLayerRequests() {
+  pathLoadSeq.clear();
+  layerLoadSeq.clear();
+  vectorRequests.forEach((controller) => controller.abort());
+  vectorRequests.clear();
+  viewportRequests.clear();
+  pendingRestores.clear();
+  restoreRanks.clear();
+  removedPaths.clear();
+}
+
+function insertRestored<T extends { path: string }>(items: T[], item: T) {
+  const rank = restoreRanks.get(normalizeLayerPath(item.path));
+  const index = rank === undefined ? -1 : items.findIndex((other) =>
+    (restoreRanks.get(normalizeLayerPath(other.path)) ?? -1) > rank);
+  items.splice(index < 0 ? items.length : index, 0, item);
+}
+
+function normalVisibility(s: StudioState) {
+  const backup = s.soloBackupVisible;
+  if (!backup) return s.layers;
+  return s.layers.map((l) => ({ ...l, visible: backup[l.id] ?? l.visible }));
+}
 
 function serializeSessionLayers(layers: LayerItem[]): SessionLayerRecord[] {
   return layers.map((l, idx) => ({
@@ -264,6 +307,12 @@ function serializeSessionLayers(layers: LayerItem[]): SessionLayerRecord[] {
     vectorStyleMode: l.vectorStyleMode,
     vectorClassifyMethod: l.vectorClassifyMethod,
     vectorNumClasses: l.vectorNumClasses,
+    breaks: l.breaks,
+    vcenter: l.vcenter,
+    pointShape: l.pointShape,
+    pointSize: l.pointSize,
+    pointStrokeColor: l.pointStrokeColor,
+    pointStrokeWidth: l.pointStrokeWidth,
     vectorCategories: l.vectorCategories,
     vectorRange: l.vectorRange,
     vectorColormap: l.vectorColormap,
@@ -273,34 +322,50 @@ function serializeSessionLayers(layers: LayerItem[]): SessionLayerRecord[] {
   }));
 }
 
-function clearScheduledSessionLayersSave(): void {
-  if (sessionLayersSaveTimer !== null) {
-    clearTimeout(sessionLayersSaveTimer);
-    sessionLayersSaveTimer = null;
-  }
-  sessionLayersSaveTarget = null;
+function reorderLayersWithinRole(
+  layers: LayerItem[],
+  id: string,
+  targetId: string,
+  position: "before" | "after"
+): LayerItem[] | null {
+  const source = layers.find((layer) => layer.id === id);
+  const target = layers.find((layer) => layer.id === targetId);
+  if (!source || !target || source.role !== target.role || id === targetId) return null;
+
+  const roleIndices = layers.flatMap((layer, index) => layer.role === source.role ? [index] : []);
+  const orderedRole = roleIndices.map((index) => layers[index]);
+  const sourceIndex = orderedRole.findIndex((layer) => layer.id === id);
+  const [moving] = orderedRole.splice(sourceIndex, 1);
+  const targetIndex = orderedRole.findIndex((layer) => layer.id === targetId);
+  if (targetIndex < 0) return null;
+  orderedRole.splice(targetIndex + (position === "after" ? 1 : 0), 0, moving);
+
+  const next = [...layers];
+  roleIndices.forEach((index, slot) => {
+    next[index] = orderedRole[slot];
+  });
+  return next.some((layer, index) => layer !== layers[index]) ? next : null;
 }
 
-function scheduleSessionLayersSave(
-  sessionId: string,
-  getLayers: () => LayerItem[],
-  getActiveCrs?: () => string
-): void {
-  if (!sessionId) return;
-  if (sessionLayersSaveTimer !== null) {
-    clearTimeout(sessionLayersSaveTimer);
-  }
-  sessionLayersSaveTarget = sessionId;
-  sessionLayersSaveTimer = setTimeout(() => {
-    const sid = sessionId;
-    sessionLayersSaveTimer = null;
-    sessionLayersSaveTarget = null;
-    const payload = serializeSessionLayers(getLayers());
-    const activeCrs = getActiveCrs ? getActiveCrs() : undefined;
-    void api.saveSessionLayers(sid, payload, activeCrs).catch(() => {
-      // Ignore transient save errors to avoid interrupting interactive editing.
-    });
-  }, 300);
+export function flushSessionLayersSave(): Promise<void> {
+  if (sessionLayersSaveTimer === null) return sessionSaveQueue;
+  clearTimeout(sessionLayersSaveTimer);
+  sessionLayersSaveTimer = null;
+  const s = useStudioStore.getState();
+  const records = serializeSessionLayers(normalVisibility(s));
+  // A slow metadata response must not remove a saved layer from the next snapshot.
+  for (const pending of pendingRestores.values()) insertRestored(records, { ...pending });
+  records.forEach((record, index) => { record.order = index; });
+  sessionSaveQueue = sessionSaveQueue.then(async () => {
+    await api.saveSessionLayers(s.activeSessionId, records, s.activeCrs);
+  }).catch(() => useStudioStore.setState({ toast: "图层配置保存失败，请检查本地服务连接" }));
+  return sessionSaveQueue;
+}
+
+function scheduleSessionLayersSave(): void {
+  if (!useStudioStore.getState().activeSessionId) return;
+  if (sessionLayersSaveTimer !== null) clearTimeout(sessionLayersSaveTimer);
+  sessionLayersSaveTimer = setTimeout(flushSessionLayersSave, 300);
 }
 
 export function waitForBasemapLabelsSave(): Promise<void> {
@@ -324,6 +389,7 @@ function openEventStream(sessionId: string) {
   activeEventSource = es;
 
   const parseMsg = (ev: MessageEvent) => {
+    if (activeEventSource !== es) return null;
     try {
       return JSON.parse(ev.data);
     } catch {
@@ -332,6 +398,7 @@ function openEventStream(sessionId: string) {
   };
 
   es.addEventListener("turn_started", () => {
+    if (activeEventSource !== es) return;
     useStudioStore.setState({ busy: true, toolFeed: [] });
   });
 
@@ -367,7 +434,7 @@ function openEventStream(sessionId: string) {
       void api
         .getExecutions(sessionId)
         .then((res) => {
-          if (res.items) useStudioStore.setState({ executions: res.items });
+          if (activeEventSource === es && res.items) useStudioStore.setState({ executions: res.items });
         })
         .catch(() => {});
     }
@@ -390,8 +457,8 @@ function openEventStream(sessionId: string) {
       });
     } else if (p.kind === "figure") {
       void api.listFigures(sessionId).then((res) => {
-        useStudioStore.setState({ figures: res.figures });
-      });
+        if (activeEventSource === es) useStudioStore.setState({ figures: res.figures });
+      }).catch(() => {});
     }
   });
 
@@ -410,8 +477,8 @@ function openEventStream(sessionId: string) {
   });
 
   es.addEventListener("session_settled", () => {
+    if (activeEventSource !== es || switchingSession) return;
     void useStudioStore.getState().selectSession(sessionId);
-    void useStudioStore.getState().refreshWorkspace();
   });
 
   es.addEventListener("error", (ev) => {
@@ -510,19 +577,20 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         executionPolicy: env.preferences?.execution_policy ?? "auto",
       });
       await get().selectSession(sid);
-      await get().refreshWorkspace();
     } catch (err: any) {
       set({ ready: false, initError: err?.message || "连接后端服务失败" });
     }
   },
 
   refreshWorkspace: async () => {
+    const revision = ++workspaceRevision;
     const sid = get().activeSessionId;
     const [filesRes, sessRes, env] = await Promise.all([
       api.listFiles(sid || undefined),
       api.listSessions(),
       api.getEnv(),
     ]);
+    if (revision !== workspaceRevision || sid !== get().activeSessionId) return;
     if (!pendingBasemapLabelsSaves) savedBasemapLabels = env.preferences?.basemap_labels ?? true;
     if (!pendingHillshadeSaves) savedHillshadeOverlay = env.preferences?.hillshade_overlay ?? false;
     set({
@@ -538,35 +606,45 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   switchProject: async (dir: string) => {
+    await flushSessionLayersSave();
     await api.selectWorkspace(dir);
-    set({
-      layers: [],
-      figures: [],
-      selectedLayerPaths: [],
-      drawnBboxWgs84: null,
-      drawnGeometryGeojson: null,
-      orderPinned: false,
-      soloLayerId: null,
-      soloBackupVisible: null,
-      highlightedFeature: null,
-      pendingContainer: null,
-    });
+    ++selectionRevision;
+    openEventStream("");
+    clearLayerRequests();
+    set({ activeSessionId: "", layers: [], figures: [], files: [], attachedFiles: [] });
     const sessRes = await api.listSessions();
     let sid = sessRes.sessions[0]?.session_id || "";
     if (!sid) {
       sid = (await api.createSession()).session_id;
     }
     await get().selectSession(sid);
-    await get().refreshWorkspace();
   },
 
   selectSession: async (sessionId: string) => {
+    const revision = ++selectionRevision;
     const prevSessionId = get().activeSessionId;
-    const isSwitching = Boolean(prevSessionId && prevSessionId !== sessionId);
-    if (isSwitching) {
-      clearScheduledSessionLayersSave();
+    const isSwitching = prevSessionId !== sessionId;
+    switchingSession = isSwitching;
+    let det;
+    try {
+      if (isSwitching) await flushSessionLayersSave();
+      if (revision !== selectionRevision) return;
+      det = await api.getSessionDetail(sessionId);
+    } catch (err: any) {
+      if (revision !== selectionRevision) return;
+      if (!prevSessionId) throw err;
+      set({ toast: err?.message || "读取会话失败" });
+      return;
+    } finally {
+      if (revision === selectionRevision) switchingSession = false;
     }
-    const det = await api.getSessionDetail(sessionId);
+    if (revision !== selectionRevision) return;
+    if (isSwitching) {
+      // Capture edits made while loading the new session, before resetting the store.
+      void flushSessionLayersSave();
+      clearLayerRequests();
+    }
+    const crs = typeof det.active_crs === "string" && det.active_crs.trim() ? det.active_crs.trim() : "EPSG:4326";
     const hasExplicitOrder = Array.isArray(det.layers) && det.layers.some((l: any) => typeof l.order === "number");
     set({
       selectedExecId: sessionId === prevSessionId ? get().selectedExecId : null,
@@ -577,15 +655,27 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       messages: det.messages || [],
       executions: det.executions || [],
       figures: det.figures || [],
-      activeCrs: typeof det.active_crs === "string" && det.active_crs.trim() ? det.active_crs.trim() : "EPSG:4326",
-      activeCrsLabel: formatCrsShortLabel(
-        typeof det.active_crs === "string" && det.active_crs.trim() ? det.active_crs.trim() : "EPSG:4326",
-        get().customCrsPresets
-      ),
       usage: det.usage || { calls: 0, prompt_tokens: 0, cached_tokens: 0, completion_tokens: 0, cache_hit_ratio: 0, estimated_cny: 0 },
       ...(isSwitching
         ? {
+            activeCrs: crs,
+            activeCrsLabel: formatCrsShortLabel(crs, get().customCrsPresets),
             layers: [],
+            activeLayerId: null,
+            attrLayerPath: null,
+            identifyPopup: null,
+            fitBoundsTarget: null,
+            drawnBboxWgs84: null,
+            drawnGeometryGeojson: null,
+            clickedPointWgs84: null,
+            figureAnnotations: [],
+            inheritLayoutSpec: false,
+            pickerOpen: false,
+            mapTool: "pan" as const,
+            chatDraft: "",
+            pendingChatMention: null,
+            files: [],
+            attachedFiles: [],
             toolFeed: [],
             selectedLayerPaths: [],
             selectedFids: [],
@@ -595,25 +685,30 @@ export const useStudioStore = create<StudioState>((set, get) => ({
             highlightedFeature: null,
             pendingContainer: null,
           }
-        : hasExplicitOrder
-          ? { orderPinned: true }
-          : {}),
+        : {}),
     });
-    openEventStream(sessionId);
+    if (isSwitching || !activeEventSource) openEventStream(sessionId);
     const rawLayers: SessionLayerRecord[] = Array.isArray(det.layers) ? det.layers : [];
     const sessionLayers = hasExplicitOrder
-      ? [...rawLayers].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+      ? [...rawLayers].sort((a, b) => (a.order ?? rawLayers.length) - (b.order ?? rawLayers.length))
       : [...rawLayers].sort((a, b) =>
           a.role === "result" && b.role !== "result" ? -1 : a.role !== "result" && b.role === "result" ? 1 : 0
         );
-    for (const lyr of sessionLayers) {
+    const restoring: Promise<void>[] = [];
+    const fitAtStart = get().fitBoundsSeq;
+    for (const [index, lyr] of sessionLayers.entries()) {
+      const key = normalizeLayerPath(lyr.path);
+      if (removedPaths.has(key) || pendingRestores.has(key)) continue;
+      if (isSwitching) restoreRanks.set(key, index);
       const exists = get().layers.some((x) => normalizeLayerPath(x.path) === normalizeLayerPath(lyr.path));
       if (!exists) {
+        pendingRestores.set(key, lyr);
         const preservedRole: LayerRole =
           lyr.role === "result" || lyr.role === "input" || lyr.role === "intermediate" ? lyr.role : "input";
-        void get().addLayerByPath(lyr.path, lyr.kind, {
+        restoring.push(get().addLayerByPath(lyr.path, lyr.kind, {
           role: preservedRole,
           skipPersist: true,
+          skipAutoFit: isSwitching,
           initialStyle: {
             ...(typeof lyr.visible === "boolean" ? { visible: lyr.visible } : {}),
             ...(typeof lyr.opacity === "number" ? { opacity: lyr.opacity } : {}),
@@ -628,41 +723,50 @@ export const useStudioStore = create<StudioState>((set, get) => ({
             ...(lyr.vectorStyleMode ? { vectorStyleMode: lyr.vectorStyleMode } : {}),
             ...(lyr.vectorClassifyMethod ? { vectorClassifyMethod: lyr.vectorClassifyMethod } : {}),
             ...(typeof lyr.vectorNumClasses === "number" ? { vectorNumClasses: lyr.vectorNumClasses } : {}),
+            ...(typeof lyr.vcenter === "number" ? { vcenter: lyr.vcenter } : {}),
+            ...(lyr.pointShape ? { pointShape: lyr.pointShape } : {}),
+            ...(typeof lyr.pointSize === "number" ? { pointSize: lyr.pointSize } : {}),
+            ...(lyr.pointStrokeColor ? { pointStrokeColor: lyr.pointStrokeColor } : {}),
+            ...(typeof lyr.pointStrokeWidth === "number" ? { pointStrokeWidth: lyr.pointStrokeWidth } : {}),
+            ...(Array.isArray(lyr.breaks) ? { breaks: lyr.breaks } : {}),
             ...(Array.isArray(lyr.vectorCategories) ? { vectorCategories: lyr.vectorCategories } : {}),
-            ...(Array.isArray(lyr.vectorRange) && lyr.vectorRange.length === 2 ? { vectorRange: lyr.vectorRange } : {}),
+            ...(Array.isArray(lyr.vectorRange) && lyr.vectorRange.length === 2 && lyr.vectorRange.every(Number.isFinite)
+              && lyr.vectorRange[0] <= lyr.vectorRange[1] ? { vectorRange: lyr.vectorRange } : {}),
             ...(typeof lyr.vectorColormap === "string" && lyr.vectorColormap ? { vectorColormap: lyr.vectorColormap } : {}),
             ...(typeof lyr.useStyleForExport === "boolean" ? { useStyleForExport: lyr.useStyleForExport } : {}),
             ...(typeof lyr.useColormapForExport === "boolean"
               ? { useColormapForExport: lyr.useColormapForExport }
               : {}),
           },
-        });
+        }));
       }
     }
+    if (isSwitching && restoring.length) {
+      // Fit restored layers as a group, independently of metadata response order.
+      void Promise.all(restoring).then(() => {
+        const s = get();
+        if (revision !== selectionRevision || s.fitBoundsSeq !== fitAtStart) return;
+        const bounds = computeLayersUnionBbox(s.layers.filter((layer) => layer.visible));
+        if (bounds) set({ fitBoundsTarget: bounds, fitBoundsSeq: fitAtStart + 1 });
+      });
+    }
+    await get().refreshWorkspace().catch(() => {
+      if (revision === selectionRevision) set({ toast: "工作区文件列表刷新失败" });
+    });
   },
 
   createNewSession: async (name?: string) => {
+    const revision = selectionRevision;
     const res = await api.createSession(name);
-    set({
-      layers: [],
-      figures: [],
-      toolFeed: [],
-      selectedLayerPaths: [],
-      selectedFids: [],
-      figureAnnotations: [],
-      orderPinned: false,
-      soloLayerId: null,
-      soloBackupVisible: null,
-      highlightedFeature: null,
-      pendingContainer: null,
-    });
-    await get().selectSession(res.session_id);
-    await get().refreshWorkspace();
+    if (revision === selectionRevision) await get().selectSession(res.session_id);
   },
 
   attachAndAddLayer: async (filePath: string) => {
+    const sid = get().activeSessionId;
     const att = await api.attachFile(filePath);
+    if (get().activeSessionId !== sid) return;
     await get().refreshWorkspace();
+    if (get().activeSessionId !== sid) return;
     if (att.kind === "vector" || att.kind === "raster" || filePath.toLowerCase().endsWith(".csv")) {
       await get().addLayerByPath(att.path, att.kind === "raster" ? "raster" : "vector", { role: "input" });
     } else {
@@ -673,7 +777,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   addLayerByPath: async (filePath: string, kindHint?: "vector" | "raster", opts = {}) => {
     const targetSessionId = get().activeSessionId;
     const normKey = normalizeLayerPath(filePath);
-    const pSeq = (pathLoadSeq.get(normKey) || 0) + 1;
+    const pSeq = ++loadRevision;
+    removedPaths.delete(normKey);
     pathLoadSeq.set(normKey, pSeq);
 
     try {
@@ -692,10 +797,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         if (meta.layers.length <= 4) {
           for (const sub of meta.layers) {
             await get().addLayerByPath(sub.source, "vector", { ...opts, role: containerRole });
+            if (pathLoadSeq.get(normKey) !== pSeq) return;
           }
         } else {
           for (const sub of meta.layers.slice(0, 2)) {
             await get().addLayerByPath(sub.source, "vector", { ...opts, role: containerRole });
+            if (pathLoadSeq.get(normKey) !== pSeq) return;
           }
           set({
             pendingContainer: {
@@ -709,10 +816,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         return;
       }
 
+      pendingRestores.delete(normKey);
       const preExisting = get().layers.find((l) => normalizeLayerPath(l.path) === normKey);
       const id = preExisting?.id || `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       const lSeq = (layerLoadSeq.get(id) || 0) + 1;
       layerLoadSeq.set(id, lSeq);
+      viewportRequests.delete(id);
 
       const hadAnyBoundsBefore = get().layers.some((l) => isValidWgs84Bbox(l.fullBboxWgs84 || l.bboxWgs84));
       const hadResultBefore = get().layers.some((l) => l.role === "result" && l.id !== id);
@@ -732,7 +841,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           : null;
       const initialFullBbox = isValidWgs84Bbox(meta.bbox_wgs84) ? meta.bbox_wgs84 : null;
 
-      let nextVisible = preExisting?.visible ?? initStyle?.visible ?? true;
+      let nextVisible = (preExisting && get().soloBackupVisible?.[preExisting.id]) ?? preExisting?.visible ?? initStyle?.visible ?? true;
       if (!preExisting && initStyle?.visible === undefined) {
         if (role === "intermediate") {
           nextVisible = !hadResultBefore;
@@ -743,6 +852,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         nextVisible = true;
       }
 
+      const style = preExisting ?? initStyle;
+      const vectorStyleMode = style?.vectorStyleMode ?? (preservedStyleField ? "graduated" : "single");
+      const vectorColormap = style?.vectorColormap ?? (vectorStyleMode === "unique" ? "pub_lulc" : "nordic_snow");
+      const vectorNumClasses = style?.vectorNumClasses ?? 5;
+      const breaks = preservedStyleField ? normalizeVectorBreaks(style?.breaks, style?.vectorRange) : [];
+      const paletteSize = vectorStyleMode === "graduated" && breaks.length ? breaks.length - 1 : vectorNumClasses;
       const baseLayer: LayerItem = {
         id,
         path: filePath,
@@ -761,17 +876,19 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           (role === "input" ? (kind === "raster" ? 0.72 : 0.48) : kind === "raster" ? 0.85 : 0.78),
         color: preExisting?.color || initStyle?.color || LAYER_COLORS[get().layers.length % LAYER_COLORS.length],
         styleField: preservedStyleField,
-        breaks: preservedStyleField ? preExisting?.breaks ?? [] : [],
-        palette: preExisting?.palette?.length ? preExisting.palette : RAMP_PALETTES,
-        vectorStyleMode:
-          preExisting?.vectorStyleMode ??
-          initStyle?.vectorStyleMode ??
-          (preservedStyleField ? "graduated" : "single"),
-        vectorClassifyMethod: preExisting?.vectorClassifyMethod ?? initStyle?.vectorClassifyMethod ?? "jenks",
-        vectorNumClasses: preExisting?.vectorNumClasses ?? initStyle?.vectorNumClasses ?? 5,
-        vectorCategories: preExisting?.vectorCategories ?? initStyle?.vectorCategories ?? [],
-        vectorRange: preExisting?.vectorRange ?? initStyle?.vectorRange ?? null,
-        vectorColormap: preExisting?.vectorColormap ?? initStyle?.vectorColormap ?? "nordic_snow",
+        breaks,
+        palette: preExisting?.palette?.length ? preExisting.palette : vectorColors(vectorStyleMode, vectorColormap, paletteSize),
+        vectorStyleMode,
+        vectorClassifyMethod: style?.vectorClassifyMethod ?? "jenks",
+        vectorNumClasses,
+        vectorCategories: preservedStyleField ? style?.vectorCategories ?? [] : [],
+        vectorRange: preservedStyleField ? style?.vectorRange ?? null : null,
+        vectorColormap,
+        pointShape: style?.pointShape,
+        pointSize: style?.pointSize,
+        pointStrokeColor: style?.pointStrokeColor,
+        pointStrokeWidth: style?.pointStrokeWidth,
+        vcenter: style?.vcenter,
         useStyleForExport: preExisting?.useStyleForExport ?? initStyle?.useStyleForExport ?? false,
         band: preExisting?.band ?? initStyle?.band ?? 1,
         bandCount: meta.bands?.length || 1,
@@ -792,23 +909,25 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       set((s) => {
         const autoCollapseOldIntermediate =
           !initStyle && (role === "result" || (!preExisting && role === "intermediate" && !hadResultBefore));
-        const mapped = (s.layers.some((l) => l.id === id)
-          ? s.layers.map((l) => (l.id === id ? baseLayer : l))
-          : s.orderPinned && initStyle
-            ? [...s.layers, baseLayer]
-            : [baseLayer, ...s.layers]
-        ).map((l) =>
+        const next = normalVisibility(s).slice();
+        const existing = next.findIndex((l) => l.id === id);
+        if (existing >= 0) next[existing] = baseLayer;
+        else if (s.orderPinned && initStyle) insertRestored(next, baseLayer);
+        else next.unshift(baseLayer);
+        const mapped = next.map((l) =>
           autoCollapseOldIntermediate && l.id !== id && l.role === "intermediate" && !l.userTouchedVisible
             ? { ...l, visible: false }
             : l
         );
         return {
           layers: s.orderPinned ? mapped : sortLayersByCartography(mapped),
+          soloLayerId: null,
+          soloBackupVisible: null,
           activeLayerId: s.activeLayerId ?? id,
         };
       });
       if (!opts.skipPersist) {
-        scheduleSessionLayersSave(targetSessionId, () => get().layers);
+        scheduleSessionLayersSave();
       }
 
       const isStale = () =>
@@ -823,8 +942,6 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         const gjBbox = isValidWgs84Bbox(gj.meta?.bbox_wgs84) ? gj.meta.bbox_wgs84 : null;
         const finalFullBbox = initialFullBbox || gjBbox;
         const resolvedFields: string[] = gj.meta?.fields || newFields;
-        const validStyleField =
-          preservedStyleField && resolvedFields.includes(preservedStyleField) ? preservedStyleField : null;
         const mergedWarnings = Array.from(
           new Set<string>([
             ...(Array.isArray(meta.warnings) ? meta.warnings : []),
@@ -852,8 +969,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
                   geometryType: gj.meta?.geometry_type || l.geometryType,
                   totalFeatures: gj.meta?.total_features ?? l.totalFeatures,
                   fields: resolvedFields,
-                  styleField: validStyleField,
-                  breaks: validStyleField ? l.breaks : [],
+                  ...(l.styleField && resolvedFields.length && !resolvedFields.includes(l.styleField)
+                    ? { styleField: null, breaks: [], vectorRange: null, vectorCategories: [], vectorStatsState: undefined }
+                    : {}),
                   warnings: mergedWarnings,
                   loading: false,
                 }
@@ -864,10 +982,20 @@ export const useStudioStore = create<StudioState>((set, get) => ({
             ...(shouldAutoFit && finalFullBbox ? { fitBoundsTarget: finalFullBbox, fitBoundsSeq: s.fitBoundsSeq + 1 } : {}),
           };
         });
+        const loaded = get().layers.find((item) => item.id === id);
+        if (loaded?.styleField && !loaded.vectorStatsState && (
+          (loaded.vectorStyleMode === "graduated" && !loaded.breaks.length) ||
+          (loaded.vectorStyleMode === "unique" && !loaded.vectorCategories?.length) ||
+          ((loaded.vectorStyleMode === "continuous" || loaded.vectorStyleMode === "proportional") && !loaded.vectorRange)
+        )) {
+          void get().updateVectorStyle(id, {});
+        }
       } else {
         const url = buildAuthedUrl("/api/spatial/raster/preview", {
           path: filePath,
           band: baseLayer.band,
+          vcenter: supportsRasterCenter(baseLayer.band, baseLayer.colormap, baseLayer.classifyMethod)
+            ? baseLayer.vcenter ?? undefined : undefined,
           colormap: baseLayer.colormap,
           classify_method: baseLayer.classifyMethod,
           num_classes:
@@ -908,31 +1036,29 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         });
       }
     } catch (err: any) {
+      if (pathLoadSeq.get(normKey) !== pSeq || get().activeSessionId !== targetSessionId) return;
+      set((s) => ({ layers: s.layers.map((l) => normalizeLayerPath(l.path) === normKey
+        ? { ...l, loading: false, error: String(err?.message || err) } : l) }));
       set({ toast: `加载图层失败 (${formatLayerDisplayName(filePath)}): ${err?.message || err}` });
     }
   },
 
   toggleLayerVisible: (id) => {
+    const current = get().layers.find((l) => l.id === id);
+    if (!current) return;
     set((s) => ({
       soloLayerId: null,
       soloBackupVisible: null,
-      layers: s.layers.map((l) => (l.id === id ? { ...l, visible: !l.visible, userTouchedVisible: true } : l)),
+      layers: normalVisibility(s).map((l) => l.id === id ? { ...l, visible: !current.visible, userTouchedVisible: true } : l),
     }));
-    scheduleSessionLayersSave(get().activeSessionId, () => get().layers);
+    scheduleSessionLayersSave();
   },
 
   toggleLayerSolo: (id) => {
+    if (!get().layers.some((l) => l.id === id)) return;
     set((s) => {
       if (s.soloLayerId === id) {
-        const backup = s.soloBackupVisible || {};
-        return {
-          soloLayerId: null,
-          soloBackupVisible: null,
-          layers: s.layers.map((l) => ({
-            ...l,
-            visible: Object.prototype.hasOwnProperty.call(backup, l.id) ? backup[l.id] : l.visible,
-          })),
-        };
+        return { soloLayerId: null, soloBackupVisible: null, layers: normalVisibility(s) };
       }
       const backup = s.soloBackupVisible ?? Object.fromEntries(s.layers.map((l) => [l.id, l.visible]));
       return {
@@ -941,25 +1067,33 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         layers: s.layers.map((l) => ({ ...l, visible: l.id === id })),
       };
     });
-    scheduleSessionLayersSave(get().activeSessionId, () => get().layers);
   },
 
   setLayerOpacity: (id, opacity) => {
     set((s) => ({ layers: s.layers.map((l) => (l.id === id ? { ...l, opacity } : l)) }));
-    scheduleSessionLayersSave(get().activeSessionId, () => get().layers);
+    scheduleSessionLayersSave();
   },
 
   moveLayer: (id, dir) => {
     set((s) => {
-      const idx = s.layers.findIndex((l) => l.id === id);
-      const next = idx + dir;
-      if (idx < 0 || next < 0 || next >= s.layers.length) return {};
-      const copy = [...s.layers];
-      const [item] = copy.splice(idx, 1);
-      copy.splice(next, 0, item);
-      return { layers: copy, orderPinned: true };
+      const moving = s.layers.find((layer) => layer.id === id);
+      if (!moving) return {};
+      const roleLayers = s.layers.filter((layer) => layer.role === moving.role);
+      const idx = roleLayers.findIndex((layer) => layer.id === id);
+      const target = roleLayers[idx + dir];
+      if (!target) return {};
+      const next = reorderLayersWithinRole(s.layers, id, target.id, dir < 0 ? "before" : "after");
+      return next ? { layers: next, orderPinned: true } : {};
     });
-    scheduleSessionLayersSave(get().activeSessionId, () => get().layers);
+    scheduleSessionLayersSave();
+  },
+
+  reorderLayer: (id, targetId, position) => {
+    set((s) => {
+      const next = reorderLayersWithinRole(s.layers, id, targetId, position);
+      return next ? { layers: next, orderPinned: true } : {};
+    });
+    scheduleSessionLayersSave();
   },
 
   resetLayerOrder: () => {
@@ -967,23 +1101,35 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       orderPinned: false,
       layers: sortLayersByCartography(s.layers),
     }));
-    scheduleSessionLayersSave(get().activeSessionId, () => get().layers);
+    scheduleSessionLayersSave();
   },
 
   removeLayer: (id) => {
+    const removed = get().layers.find((l) => l.id === id);
+    if (!removed) return;
+    const key = normalizeLayerPath(removed.path);
+    pathLoadSeq.delete(key);
+    layerLoadSeq.delete(id);
+    viewportRequests.delete(id);
+    vectorRequests.get(id)?.abort();
+    vectorRequests.delete(id);
+    pendingRestores.delete(key);
+    removedPaths.add(key);
     set((s) => {
-      const removed = s.layers.find((l) => l.id === id);
-      const clearH =
-        removed &&
-        s.highlightedFeature &&
-        normalizeLayerPath(removed.path) === normalizeLayerPath(s.highlightedFeature.path);
+      const exitSolo = s.soloLayerId === id;
+      const layers = (exitSolo ? normalVisibility(s) : s.layers).filter((l) => l.id !== id);
       return {
-        layers: s.layers.filter((l) => l.id !== id),
-        ...(s.soloLayerId === id ? { soloLayerId: null, soloBackupVisible: null } : {}),
-        ...(clearH ? { highlightedFeature: null } : {}),
+        layers,
+        selectedLayerPaths: s.selectedLayerPaths.filter((path) => normalizeLayerPath(path) !== key),
+        identifyPopup: null,
+        ...(s.activeLayerId === id ? { activeLayerId: layers[0]?.id ?? null, selectedFids: [] } : {}),
+        ...(s.pendingChatMention && normalizeLayerPath(s.pendingChatMention.path) === key ? { pendingChatMention: null } : {}),
+        ...(s.attrLayerPath && normalizeLayerPath(s.attrLayerPath) === key ? { attrLayerPath: null } : {}),
+        ...(exitSolo ? { soloLayerId: null, soloBackupVisible: null } : {}),
+        ...(s.highlightedFeature && normalizeLayerPath(s.highlightedFeature.path) === key ? { highlightedFeature: null } : {}),
       };
     });
-    scheduleSessionLayersSave(get().activeSessionId, () => get().layers);
+    scheduleSessionLayersSave();
   },
 
   zoomToLayer: (bbox) => {
@@ -1007,32 +1153,26 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   refreshLayerViewport: async (id, bbox, zoom, signal) => {
-    const targetSessionId = get().activeSessionId;
     const lyr = get().layers.find((l) => l.id === id);
-    if (!lyr || lyr.kind !== "vector" || !lyr.visible) return;
-    set((s) => ({
-      layers: s.layers.map((l) => (l.id === id ? { ...l, viewportLoading: true } : l)),
-    }));
+    if (!lyr || lyr.kind !== "vector" || !lyr.visible || lyr.loading || signal?.aborted) return false;
+    const request = Symbol();
+    viewportRequests.set(id, request);
+    set((s) => ({ layers: s.layers.map((l) => l.id === id ? { ...l, viewportLoading: true } : l) }));
     try {
       const gj = await api.getVectorGeojson(lyr.path, { bbox, zoom, max_features: 5000, signal });
-      if (get().activeSessionId !== targetSessionId) return;
-      set((s) => ({
-        layers: s.layers.map((l) =>
-          l.id === id
-            ? {
-                ...l,
-                geojson: gj,
-                viewportLoading: false,
-                viewportReturned: Array.isArray(gj.features) ? gj.features.length : 0,
-              }
-            : l
-        ),
-      }));
-    } catch (err: any) {
-      if (err?.name === "AbortError") return;
-      set((s) => ({
-        layers: s.layers.map((l) => (l.id === id ? { ...l, viewportLoading: false } : l)),
-      }));
+      if (signal?.aborted || viewportRequests.get(id) !== request || !get().layers.some((l) => l.id === id && l.visible)) return false;
+      viewportRequests.delete(id);
+      set((s) => ({ layers: s.layers.map((l) => l.id === id ? {
+        ...l, geojson: gj, viewportLoading: false, viewportReturned: gj.features?.length ?? 0,
+      } : l) }));
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (viewportRequests.get(id) === request) {
+        viewportRequests.delete(id);
+        set((s) => ({ layers: s.layers.map((l) => l.id === id ? { ...l, viewportLoading: false } : l) }));
+      }
     }
   },
 
@@ -1047,11 +1187,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       set({ highlightedFeature: { path, fid, feature: cached } });
       return;
     }
-    set({ highlightedFeature: { path, fid, feature: null } });
+    const selection = { path, fid, feature: null };
+    set({ highlightedFeature: selection });
     try {
       const gj = await api.getVectorGeojson(path, { fids: [fid] });
       const current = get().highlightedFeature;
-      if (!current || normalizeLayerPath(current.path) !== norm || current.fid !== fid) return;
+      if (current !== selection) return;
       const feat = gj.features?.[0] || null;
       set({ highlightedFeature: { path, fid, feature: feat } });
       if (!isValidWgs84Bbox(rowBbox) && isValidWgs84Bbox(gj.meta?.bbox_wgs84)) {
@@ -1080,114 +1221,116 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   updateVectorStyle: async (id, patch) => {
     const lyr = get().layers.find((l) => l.id === id);
-    if (!lyr) return;
-    const nextMode: VectorStyleMode = patch.mode ?? lyr.vectorStyleMode ?? (lyr.styleField ? "graduated" : "single");
-    const nextField = patch.field !== undefined ? patch.field : lyr.styleField;
-    const nextMethod: VectorClassifyMethod = patch.classifyMethod ?? lyr.vectorClassifyMethod ?? "jenks";
-    const nextClasses = Math.max(3, Math.min(10, patch.numClasses ?? lyr.vectorNumClasses ?? 5));
-    const defaultCmap = nextMode === "unique" ? "pub_lulc" : "nordic_snow";
-    const nextColormap =
-      patch.colormap ??
-      (patch.mode === "unique" && !isDiscreteColormap(lyr.vectorColormap || "")
+    if (!lyr || lyr.kind !== "vector") return;
+    vectorRequests.get(id)?.abort();
+    vectorRequests.delete(id);
+    const mode = patch.mode ?? resolveVectorStyleMode(lyr);
+    const field = mode === "single" ? null : patch.field === undefined ? lyr.styleField : patch.field;
+    const method = patch.classifyMethod ?? lyr.vectorClassifyMethod ?? "jenks";
+    const classes = Math.max(3, Math.min(10, patch.numClasses ?? lyr.vectorNumClasses ?? 5));
+    const colormap = patch.colormap ?? (
+      mode === "unique" && patch.mode && lyr.vectorStyleMode !== "unique" && !isDiscreteColormap(lyr.vectorColormap ?? "")
         ? "pub_lulc"
-        : lyr.vectorColormap || defaultCmap);
-    const nextPalette =
-      nextMode === "unique"
-        ? getDiscreteColors(nextColormap) || getSteppedColors(nextColormap, 8)
-        : getSteppedColors(nextColormap, nextClasses);
-
-    if (nextMode === "single" || !nextField) {
-      set((s) => ({
-        layers: s.layers.map((l) =>
-          l.id === id
-            ? {
-                ...l,
-                vectorStyleMode: nextMode,
-                styleField: nextMode === "single" ? null : nextField,
-                vectorClassifyMethod: nextMethod,
-                vectorNumClasses: nextClasses,
-                vectorColormap: nextColormap,
-                palette: nextPalette,
-                breaks: [],
-                vectorCategories: [],
-                vectorRange: null,
-              }
-            : l
-        ),
-      }));
-      scheduleSessionLayersSave(get().activeSessionId, () => get().layers);
+        : mode === "continuous" && isDiscreteColormap(lyr.vectorColormap ?? "")
+          ? "nordic_snow" : lyr.vectorColormap || "nordic_snow"
+    );
+    set((s) => ({
+      layers: s.layers.map((l) => l.id === id ? {
+        ...l,
+        vectorStyleMode: mode,
+        styleField: field,
+        vectorClassifyMethod: method,
+        vectorNumClasses: classes,
+        vectorColormap: colormap,
+        palette: vectorColors(mode, colormap, classes),
+        breaks: [],
+        vectorCategories: [],
+        vectorRange: null,
+        vectorStatsState: field ? "loading" : undefined,
+      } : l),
+    }));
+    scheduleSessionLayersSave();
+    if (!field) {
       return;
     }
 
-    const res = await api.getAttributes(lyr.path, {
-      page: 1,
-      page_size: 10,
-      stats_field: nextField,
-      classify_method: nextMode === "unique" ? "unique" : nextMethod,
-      num_classes: nextClasses,
-    });
-    const st = res.stats || {};
-    const breaks: number[] = Array.isArray(st.breaks)
-      ? st.breaks
-      : Array.isArray(st.quantile_breaks)
-        ? st.quantile_breaks
-        : [];
-    const categories: string[] = Array.isArray(st.categories) ? st.categories : [];
-    const range: [number, number] | null =
-      typeof st.min === "number" && typeof st.max === "number" ? [st.min, st.max] : null;
+    const controller = new AbortController();
+    vectorRequests.set(id, controller);
+    const isCurrent = () => vectorRequests.get(id) === controller && get().layers.some((l) =>
+      l.id === id && l.styleField === field && l.vectorStyleMode === mode);
+    try {
+      const res = await api.getAttributes(lyr.path, {
+        stats_only: true, stats_field: field, signal: controller.signal,
+        classify_method: mode === "unique" ? "unique" : method, num_classes: classes,
+      });
+      if (!isCurrent()) return;
+      const st = res?.stats ?? {};
+      const range: [number, number] | null = Number.isFinite(st.min) && Number.isFinite(st.max) && st.min <= st.max
+        ? [st.min, st.max] : null;
+      const breaks = mode === "graduated" ? normalizeVectorBreaks(st.breaks ?? st.quantile_breaks, range) : [];
+      const categories = mode === "unique" && Array.isArray(st.categories)
+        ? [...new Set<string>(st.categories.map(String))].slice(0, 32) : [];
+      const usable = mode === "unique" ? categories.length : mode === "graduated" ? breaks.length : range;
+      set((s) => ({
+        layers: s.layers.map((l) => l.id !== id ? l : {
+          ...l,
+          breaks,
+          vectorCategories: categories,
+          vectorRange: range,
+          vectorStatsState: usable ? undefined : "empty",
+          // The user can change the ramp while statistics are loading.
+          palette: breaks.length && breaks.length - 1 !== classes
+            ? vectorColors(mode, l.vectorColormap ?? colormap, breaks.length - 1) : l.palette,
+        }),
+      }));
+    } catch {
+      if (!isCurrent()) return;
+      set((s) => ({ layers: s.layers.map((l) => l.id === id ? { ...l, vectorStatsState: "error" } : l) }));
+    } finally {
+      if (vectorRequests.get(id) === controller) vectorRequests.delete(id);
+    }
+    scheduleSessionLayersSave();
+  },
 
-    set((s) => ({
-      layers: s.layers.map((l) =>
-        l.id === id
-          ? {
-              ...l,
-              vectorStyleMode: nextMode,
-              styleField: nextField,
-              vectorClassifyMethod: nextMethod,
-              vectorNumClasses: nextClasses,
-              vectorColormap: nextColormap,
-              palette: nextPalette,
-              breaks,
-              vectorCategories: categories,
-              vectorRange: range,
-            }
-          : l
-      ),
-    }));
-    scheduleSessionLayersSave(get().activeSessionId, () => get().layers);
+  setVectorBreaks: (id, breaks) => {
+    const layer = get().layers.find((item) => item.id === id);
+    if (!layer || layer.kind !== "vector" || resolveVectorStyleMode(layer) !== "graduated" ||
+        breaks.length < 3 || breaks.length > 11 || breaks.length !== layer.breaks.length ||
+        breaks[0] !== layer.breaks[0] || breaks.at(-1) !== layer.breaks.at(-1) ||
+        !breaks.every(Number.isFinite) || breaks.some((value, i) => i > 0 && value <= breaks[i - 1] &&
+          !(i === breaks.length - 1 && value === breaks[i - 1] && value === layer.breaks[i - 1]))) return;
+    set((s) => ({ layers: s.layers.map((item) => item.id === id ? { ...item, breaks: [...breaks] } : item) }));
+    scheduleSessionLayersSave();
   },
 
   setVectorColormap: (id, colormap) => {
     set((s) => ({
       layers: s.layers.map((l) => {
         if (l.id !== id) return l;
-        const mode = l.vectorStyleMode ?? (l.styleField ? "graduated" : "single");
-        const k = l.vectorNumClasses ?? 5;
-        const nextPalette =
-          mode === "unique"
-            ? getDiscreteColors(colormap) || getSteppedColors(colormap, 8)
-            : getSteppedColors(colormap, k);
+        const mode = resolveVectorStyleMode(l);
+        const k = mode === "graduated" && l.breaks.length ? l.breaks.length - 1 : l.vectorNumClasses ?? 5;
+        const nextPalette = vectorColors(mode, colormap, k);
         return { ...l, vectorColormap: colormap, palette: nextPalette };
       }),
     }));
-    scheduleSessionLayersSave(get().activeSessionId, () => get().layers);
+    scheduleSessionLayersSave();
   },
 
   setLayerUseStyleForExport: (id, enabled) => {
     set((s) => ({
       layers: s.layers.map((l) => (l.id === id ? { ...l, useStyleForExport: enabled } : l)),
     }));
-    scheduleSessionLayersSave(get().activeSessionId, () => get().layers);
+    scheduleSessionLayersSave();
   },
 
   setLayerColor: (id, color) => {
     set((s) => ({ layers: s.layers.map((l) => (l.id === id ? { ...l, color } : l)) }));
-    scheduleSessionLayersSave(get().activeSessionId, () => get().layers);
+    scheduleSessionLayersSave();
   },
 
   setVectorPalette: (id, palette) => {
     set((s) => ({ layers: s.layers.map((l) => (l.id === id ? { ...l, palette } : l)) }));
-    scheduleSessionLayersSave(get().activeSessionId, () => get().layers);
+    scheduleSessionLayersSave();
   },
 
   updateRasterStyle: (id, band, colormap, classifyMethod, numClasses) => {
@@ -1210,7 +1353,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
             num_classes:
               nextMethod && !["continuous", "unique"].includes(nextMethod) ? nextClasses : undefined,
             vcenter:
-              l.vcenter !== null && l.vcenter !== undefined && Number.isFinite(l.vcenter)
+              supportsRasterCenter(band, colormap, nextMethod) && typeof l.vcenter === "number" && Number.isFinite(l.vcenter)
                 ? l.vcenter
                 : undefined,
             width: 1024,
@@ -1220,7 +1363,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         };
       }),
     }));
-    scheduleSessionLayersSave(get().activeSessionId, () => get().layers);
+    scheduleSessionLayersSave();
   },
 
   setLayerVcenter: (id, vcenter) => {
@@ -1238,7 +1381,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
             classify_method: l.classifyMethod,
             num_classes:
               l.classifyMethod && !["continuous", "unique"].includes(l.classifyMethod) ? l.numClasses ?? 5 : undefined,
-            vcenter: validVc !== null ? validVc : undefined,
+            vcenter: supportsRasterCenter(l.band, l.colormap, l.classifyMethod) ? validVc ?? undefined : undefined,
             width: 1024,
             height: 1024,
             _ts: Date.now(),
@@ -1246,19 +1389,19 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         };
       }),
     }));
-    scheduleSessionLayersSave(get().activeSessionId, () => get().layers, () => get().activeCrs);
+    scheduleSessionLayersSave();
   },
   setLayerPointStyle: (id, patch) => {
     set((s) => ({
       layers: s.layers.map((l) => (l.id === id ? { ...l, ...patch } : l)),
     }));
-    scheduleSessionLayersSave(get().activeSessionId, () => get().layers, () => get().activeCrs);
+    scheduleSessionLayersSave();
   },
   setLayerUseColormapForExport: (id, enabled) => {
     set((s) => ({
       layers: s.layers.map((l) => (l.id === id ? { ...l, useColormapForExport: enabled } : l)),
     }));
-    scheduleSessionLayersSave(get().activeSessionId, () => get().layers);
+    scheduleSessionLayersSave();
   },
 
   toggleLayerSelectedForContext: (path) =>
@@ -1268,7 +1411,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         : [...s.selectedLayerPaths, path],
     })),
 
-  setActiveLayerId: (activeLayerId) => set({ activeLayerId }),
+  setActiveLayerId: (activeLayerId) => set((s) => activeLayerId === s.activeLayerId ? s : {
+    activeLayerId, selectedFids: [], highlightedFeature: null,
+  }),
   setActiveTab: (activeTab) => set({ activeTab }),
   setRightPaneTab: (rightPaneTab) => set({ rightPaneTab, rightPaneOpen: true }),
   setRightPaneOpen: (rightPaneOpen) => set({ rightPaneOpen }),
@@ -1297,7 +1442,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const clean = (crs || "").trim() || "EPSG:4326";
     const resolvedLabel = (label || "").trim() || formatCrsShortLabel(clean, get().customCrsPresets);
     set({ activeCrs: clean, activeCrsLabel: resolvedLabel });
-    scheduleSessionLayersSave(get().activeSessionId, () => get().layers, () => get().activeCrs);
+    scheduleSessionLayersSave();
   },
   addCustomCrsPreset: ({ label, value }) => {
     const cleanVal = value.trim();
@@ -1324,7 +1469,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   reprojectLayerToFile: async (path, targetCrs) => {
     const sid = get().activeSessionId;
     const res = await api.reprojectLayer({ path, target_crs: targetCrs, session_id: sid || undefined });
+    if (get().activeSessionId !== sid) return;
     await get().addLayerByPath(res.output_path, res.kind, { role: "result" });
+    if (get().activeSessionId !== sid) return;
     set({ toast: `已重投影另存为：${formatLayerDisplayName(res.output_path)} (${res.target_crs})` });
   },
   setBasemapLabels: (basemapLabels) => {
@@ -1380,14 +1527,22 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   removeFigureAnnotation: (id) => set((s) => ({ figureAnnotations: s.figureAnnotations.filter((a) => a.id !== id) })),
   setInheritLayoutSpec: (inheritLayoutSpec) => set({ inheritLayoutSpec }),
   setExecutionPolicy: (executionPolicy) => set({ executionPolicy }),
-  setAttrLayerPath: (attrLayerPath) => set({ attrLayerPath }),
+  setAttrLayerPath: (attrLayerPath) => set((s) => ({
+    attrLayerPath,
+    ...(attrLayerPath && attrLayerPath !== s.highlightedFeature?.path ? { highlightedFeature: null } : {}),
+  })),
   setSelectedExecId: (selectedExecId) => set({ selectedExecId }),
   setSettingsOpen: (settingsOpen, settingsInitialStep = 0) => set({ settingsOpen, settingsInitialStep }),
   setToast: (toast) => set({ toast }),
 
-  buildWorkspaceContext: () => {
+  buildWorkspaceContext: (palette) => {
     const s = get();
-    const layer_colormaps: LayerColormapPreference[] = s.layers
+    const selected = s.selectedLayerPaths.length ? s.selectedLayerPaths : s.layers.filter((l) => l.visible).map((l) => l.path);
+    const inputs = s.layers.filter((l) => selected.includes(l.path));
+    const owner = inputs.find((l) => l.id === s.activeLayerId && l.kind === "vector");
+    const styled = palette === "auto" ? [] : palette === "follow_layers"
+      ? inputs : s.layers;
+    const layer_colormaps: LayerColormapPreference[] = styled
       .filter((l) => l.kind === "raster" && l.useColormapForExport === true)
       .map((l) => ({
         path: l.path,
@@ -1399,9 +1554,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         ...(l.classifyMethod && !["continuous", "unique"].includes(l.classifyMethod)
           ? { num_classes: l.numClasses ?? 5 }
           : {}),
-        ...(typeof l.vcenter === "number" && Number.isFinite(l.vcenter) ? { vcenter: l.vcenter } : {}),
+        ...(supportsRasterCenter(l.band, l.colormap, l.classifyMethod) && typeof l.vcenter === "number" && Number.isFinite(l.vcenter)
+          ? { vcenter: l.vcenter } : {}),
       }));
-    const layer_styles: LayerStylePreference[] = s.layers
+    const layer_styles: LayerStylePreference[] = styled
       .filter((l) => l.kind === "vector" && l.useStyleForExport === true)
       .map((l) => {
         const mode = l.vectorStyleMode ?? (l.styleField ? "graduated" : "single");
@@ -1411,9 +1567,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           style_mode: mode,
           ...(l.styleField ? { field: l.styleField } : {}),
           ...(mode === "graduated" && l.vectorClassifyMethod ? { classify_method: l.vectorClassifyMethod } : {}),
-          ...(mode === "graduated" ? { num_classes: l.vectorNumClasses ?? 5 } : {}),
+          ...(mode === "graduated" ? { num_classes: l.breaks?.length >= 2 ? l.breaks.length - 1 : l.vectorNumClasses ?? 5 } : {}),
+          ...(mode === "graduated" && l.breaks?.length >= 2 ? { breaks: l.breaks } : {}),
           ...(mode !== "single" && l.vectorColormap ? { colormap: l.vectorColormap } : {}),
-          ...(l.pointShape && l.pointShape !== "circle"
+          ...(mode !== "continuous" && l.pointShape && l.pointShape !== "circle"
             ? { marker: { circle: "o", square: "s", triangle: "^", diamond: "D", star: "*", cross: "P" }[l.pointShape] }
             : {}),
           color: l.color,
@@ -1422,13 +1579,14 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const latestSpecFig = [...s.figures].reverse().find((f) => f.layout_spec_path);
     return {
       project_path: s.projectDir || undefined,
-      active_crs: s.activeCrs || undefined,
+      active_crs: resolveSheetCrs(s.activeCrs, computeLayersUnionBbox(inputs)) || undefined,
       ...(s.inheritLayoutSpec && latestSpecFig?.layout_spec_path
         ? { inherit_layout_spec_path: latestSpecFig.layout_spec_path }
         : {}),
-      selected_layers: s.selectedLayerPaths.length ? s.selectedLayerPaths : s.layers.filter((l) => l.visible).map((l) => l.path),
-      visible_layers: s.layers.filter((l) => l.visible).map((l) => l.path),
-      selected_feature_ids: s.selectedFids,
+      selected_layers: palette && inputs.length === selected.length ? inputs.map((l) => l.path) : selected,
+      ...(!palette ? { visible_layers: s.layers.filter((l) => l.visible).map((l) => l.path) } : {}),
+      selected_feature_ids: owner ? s.selectedFids : [],
+      ...(owner && s.selectedFids.length ? { selected_feature_layer: owner.path } : {}),
       drawn_bbox_wgs84: s.drawnBboxWgs84,
       drawn_geometry_geojson: s.drawnGeometryGeojson,
       clicked_point_wgs84: s.clickedPointWgs84,
@@ -1444,24 +1602,28 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     };
   },
 
-  sendMessage: async (text: string) => {
+  sendMessage: async (text, palette) => {
     const s = get();
-    if (!s.activeSessionId) return;
-    set({
-      busy: true,
-      messages: [...s.messages, { role: "user", origin: "user", content: text }],
-    });
+    if (!s.activeSessionId || s.busy || !text.trim()) return false;
+    if (s.waiting) {
+      set({ toast: "请先在对话中回复当前确认请求" });
+      return false;
+    }
+    const messages = [...s.messages, { role: "user", origin: "user", content: text } as const];
+    set({ busy: true, messages });
     try {
-      await api.sendMessage(s.activeSessionId, text, s.buildWorkspaceContext());
-      set({ figureAnnotations: [] });
+      await api.sendMessage(s.activeSessionId, text, s.buildWorkspaceContext(palette));
+      if (get().figureAnnotations === s.figureAnnotations) set({ figureAnnotations: [] });
+      return true;
     } catch (err: any) {
-      set({ busy: false, toast: err?.message || "发送失败" });
+      if (get().messages === messages) set({ messages: s.messages, busy: false, toast: err?.message || "发送失败" });
+      return false;
     }
   },
 
   replyCheckpoint: async (text: string, optionId?: string) => {
     const s = get();
-    if (!s.activeSessionId || !s.waiting) return;
+    if (!s.activeSessionId || !s.waiting || s.busy) return false;
     set({ busy: true });
     try {
       await api.replyCheckpoint(s.activeSessionId, {
@@ -1470,9 +1632,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         request_id: s.waiting.request_id,
         workspace_context: s.buildWorkspaceContext(),
       });
-      set({ waiting: null, figureAnnotations: [] });
+      if (get().waiting === s.waiting) set({ waiting: null });
+      if (get().figureAnnotations === s.figureAnnotations) set({ figureAnnotations: [] });
+      return true;
     } catch (err: any) {
-      set({ busy: false, toast: err?.message || "提交检查点回复失败" });
+      if (get().waiting === s.waiting) set({ busy: false, toast: err?.message || "提交检查点回复失败" });
+      return false;
     }
   },
 
@@ -1480,6 +1645,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const sid = get().activeSessionId;
     if (!sid) return;
     await api.stopSession(sid);
+    if (get().activeSessionId !== sid) return;
     set({ toast: "正在停止当前任务并安全回收子进程…" });
   },
 
@@ -1487,6 +1653,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const sid = get().activeSessionId;
     if (!sid) return;
     await api.cancelCheckpoint(sid);
+    if (get().activeSessionId !== sid || switchingSession) return;
     await get().selectSession(sid);
   },
 }));

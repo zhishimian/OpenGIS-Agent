@@ -22,13 +22,29 @@ export function resolveVectorStyleMode(layer: Pick<LayerItem, "vectorStyleMode" 
   return layer.styleField ? "graduated" : "single";
 }
 
+// Only interior edges are MapLibre stops. Jenks can put the maximum in its own class.
+export function normalizeVectorBreaks(raw: unknown, range?: [number, number] | null): number[] {
+  if (!Array.isArray(raw) || raw.length < 2) return [];
+  const min = range?.[0] ?? raw[0];
+  const max = range?.[1] ?? raw[raw.length - 1];
+  if (!Number.isFinite(min) || !Number.isFinite(max) || max < min) return [];
+  const edges = [min];
+  for (const value of raw.slice(1, -1)) {
+    if (Number.isFinite(value) && value > edges[edges.length - 1] && value <= max) edges.push(value);
+  }
+  return [...edges, max];
+}
+
+export function vectorColors(mode: VectorStyleMode, colormap: string, classes: number): string[] {
+  if (mode === "unique") return getDiscreteColors(colormap) ?? getSteppedColors(colormap, 8);
+  const colors = getSteppedColors(colormap, classes);
+  return classes === 1 ? colors.slice(0, 1) : colors;
+}
+
 export function resolveVectorPalette(layer: Pick<LayerItem, "palette" | "vectorColormap" | "vectorStyleMode" | "vectorNumClasses">): string[] {
   if (layer.palette && layer.palette.length > 0) return layer.palette;
   if (layer.vectorColormap) {
-    if (layer.vectorStyleMode === "unique") {
-      return getDiscreteColors(layer.vectorColormap) || getSteppedColors(layer.vectorColormap, 8);
-    }
-    return getSteppedColors(layer.vectorColormap, layer.vectorNumClasses ?? 5);
+    return vectorColors(layer.vectorStyleMode ?? "graduated", layer.vectorColormap, layer.vectorNumClasses ?? 5);
   }
   return ["#eff6ff", "#93c5fd", "#3b82f6", "#1d4ed8", "#1e3a8a"];
 }
@@ -36,30 +52,33 @@ export function resolveVectorPalette(layer: Pick<LayerItem, "palette" | "vectorC
 /**
  * 生成矢量图层的 MapLibre 颜色表达式（支持 single / unique / graduated / continuous / proportional）。
  */
-export function buildVectorColorExpression(layer: LayerItem): any {
+export function buildVectorColorExpression(layer: LayerItem, symbolFor?: (color: string) => string): any {
   const mode = resolveVectorStyleMode(layer);
   const field = layer.styleField;
-  if (mode === "single" || !field) return layer.color;
+  const output = symbolFor ?? ((color: string) => color);
+  if (mode === "single" || !field) return output(layer.color);
 
   const palette = resolveVectorPalette(layer);
-  if (palette.length === 0) return layer.color;
+  if (palette.length === 0) return output(layer.color);
 
   if (mode === "unique") {
-    const cats = (layer.vectorCategories || []).slice(0, 32);
-    if (cats.length === 0) return layer.color;
+    const cats = [...new Set((layer.vectorCategories || []).map(String))].slice(0, 32);
+    if (cats.length === 0) return output(layer.color);
     const expr: any[] = ["match", ["to-string", ["get", field]]];
     for (let i = 0; i < cats.length; i++) {
-      expr.push(cats[i], palette[i % palette.length]);
+      expr.push(cats[i], output(palette[i % palette.length]));
     }
-    expr.push("#94a3b8"); // fallback for "other" / null
+    expr.push(output("#94a3b8")); // fallback for "other" / null
     return expr;
   }
 
   if (mode === "graduated") {
-    if (!layer.breaks || layer.breaks.length < 2) return layer.color;
-    const expr: any[] = ["step", ["coalesce", ["to-number", ["get", field]], 0], palette[0]];
-    for (let i = 1; i < Math.min(layer.breaks.length - 1, palette.length); i++) {
-      expr.push(layer.breaks[i], palette[i]);
+    const breaks = normalizeVectorBreaks(layer.breaks);
+    if (breaks.length < 2) return output(layer.color);
+    if (breaks.length === 2 || palette.length === 1) return output(palette[0]);
+    const expr: any[] = ["step", ["to-number", ["get", field], breaks[0]], output(palette[0])];
+    for (let i = 1; i < Math.min(breaks.length - 1, palette.length); i++) {
+      expr.push(breaks[i], output(palette[i]));
     }
     return expr;
   }
@@ -68,18 +87,20 @@ export function buildVectorColorExpression(layer: LayerItem): any {
     if (!layer.vectorRange) return layer.color;
     const [minV, maxV] = layer.vectorRange;
     if (!Number.isFinite(minV) || !Number.isFinite(maxV) || maxV <= minV) return palette[0] || layer.color;
-    const expr: any[] = ["interpolate", ["linear"], ["coalesce", ["to-number", ["get", field]], minV]];
+    const expr: any[] = ["interpolate", ["linear"], ["to-number", ["get", field], minV]];
     const n = palette.length;
     if (n === 1) return palette[0];
-    for (let i = 0; i < n; i++) {
+    expr.push(minV, palette[0]);
+    for (let i = 1; i < n - 1; i++) {
       const stopVal = minV + (i / (n - 1)) * (maxV - minV);
-      expr.push(Number(stopVal.toFixed(6)), palette[i]);
+      if (stopVal > expr[expr.length - 2] && stopVal < maxV) expr.push(stopVal, palette[i]);
     }
+    expr.push(maxV, palette[n - 1]);
     return expr;
   }
 
   // proportional: keep single color by default
-  return layer.color;
+  return output(layer.color);
 }
 
 /**
@@ -88,10 +109,10 @@ export function buildVectorColorExpression(layer: LayerItem): any {
 export function buildPointRadiusExpression(layer: LayerItem): any {
   const mode = resolveVectorStyleMode(layer);
   const field = layer.styleField;
-  if (mode !== "proportional" || !field || !layer.vectorRange) return 5;
+  if (mode !== "proportional" || !field || !layer.vectorRange) return layer.pointSize ?? 5;
   const [minV, maxV] = layer.vectorRange;
   if (!Number.isFinite(minV) || !Number.isFinite(maxV) || maxV <= minV) return 8;
-  return ["interpolate", ["linear"], ["coalesce", ["to-number", ["get", field]], minV], minV, 3, maxV, 18];
+  return ["interpolate", ["linear"], ["to-number", ["get", field], minV], minV, 3, maxV, 18];
 }
 
 /**
@@ -103,5 +124,5 @@ export function buildLineWidthExpression(layer: LayerItem): any {
   if (mode !== "proportional" || !field || !layer.vectorRange) return 1.6;
   const [minV, maxV] = layer.vectorRange;
   if (!Number.isFinite(minV) || !Number.isFinite(maxV) || maxV <= minV) return 3;
-  return ["interpolate", ["linear"], ["coalesce", ["to-number", ["get", field]], minV], minV, 1, maxV, 8];
+  return ["interpolate", ["linear"], ["to-number", ["get", field], minV], minV, 1, maxV, 8];
 }

@@ -360,6 +360,21 @@ export function sortOverlayElementsByArea(items: EditableElementSummary[]): Edit
     .sort((a, b) => bboxArea(b.bbox) - bboxArea(a.bbox));
 }
 
+/** Compare only the active item against siblings while dragging. Map frames and shapes are intentional backdrops. */
+export function findLayoutConflicts(items: EditableElementSummary[], key: LayoutElementKey | null, live?: LayoutBBox) {
+  const relevant = (item: EditableElementSummary) => item.visible && item.kind !== "panel" && item.kind !== "shape_annotation";
+  const active = items.find((item) => item.key === key && relevant(item));
+  const a = live ?? active?.bbox;
+  if (!active || !a) return [];
+  return items.filter((other) => {
+    const b = other.bbox;
+    if (!b || other.key === key || !relevant(other)) return false;
+    const w = Math.min(a[2], b[2]) - Math.max(a[0], b[0]);
+    const h = Math.min(a[3], b[3]) - Math.max(a[1], b[1]);
+    return w > 0 && h > 0 && w * h >= 0.1 * Math.min(bboxArea(a), bboxArea(b));
+  });
+}
+
 export function getDefaultBboxForKey(key: LayoutElementKey): LayoutBBox {
   if (key.startsWith("shape_annotation:")) return [...DEFAULT_FALLBACK_BBOX.shape_annotation] as LayoutBBox;
   if (key.startsWith("text_annotation:")) return [...DEFAULT_FALLBACK_BBOX.text_annotation] as LayoutBBox;
@@ -479,7 +494,8 @@ export function createLayoutHistory(initial: LayoutSpec): LayoutHistoryState {
 }
 
 export function commitLayoutChange(history: LayoutHistoryState, nextSpec: LayoutSpec): LayoutHistoryState {
-  if (JSON.stringify(history.present.elements) === JSON.stringify(nextSpec.elements)) {
+  if (JSON.stringify(history.present.elements) === JSON.stringify(nextSpec.elements) &&
+      JSON.stringify(history.present.canvas) === JSON.stringify(nextSpec.canvas)) {
     return { ...history, present: cloneSpec(nextSpec) };
   }
   const past = [...history.past, cloneSpec(history.present)];

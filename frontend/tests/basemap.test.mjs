@@ -141,7 +141,11 @@ test("hillshade is independent of basemap selection", async () => {
 
 test("basemap groups follow the requested order without OpenTopoMap", () => {
   assert.deepEqual(BASEMAP_GROUPS.map((group) => group.label), [
-    "基础", "CARTO", "Esri / ArcGIS Online", "天地图",
+    "基础", "Esri", "CARTO", "天地图",
+  ]);
+  assert.deepEqual(BASEMAP_GROUPS.map((group) => group.options.map(([id]) => id)), [
+    ["offline", "osm"], ["esri_street", "esri_imagery", "esri_topo"],
+    ["positron", "dark", "voyager"], ["tianditu_vec", "tianditu_img", "tianditu_ter"],
   ]);
   assert.ok(BASEMAP_GROUPS.every((group) => group.options.every(([id]) => id !== "opentopo")));
   assert.ok(BASEMAP_GROUPS.every((group) => group.options.every(([id]) => id !== "tianditu_3d")));

@@ -3,6 +3,7 @@ import type { LayoutBBox, LayoutShapeAnnotation, LayoutSpec } from "../types/stu
 import {
   FONT_FAMILY_CSS,
   bboxToCssPercent,
+  findLayoutConflicts,
   listEditableElements,
   moveBbox,
   resizeBbox,
@@ -212,7 +213,7 @@ function getElementTextMeta(
     };
   }
   if (kind === "panel_title") {
-    const id = key.slice("panel_title:".length);
+    const id = key.slice("panel_title_inst:".length);
     const hit = (spec.elements.panel_titles || []).find((x) => x.id === id);
     return hit
       ? {
@@ -362,6 +363,11 @@ export function LayoutEditorOverlay({
 
   // Sorted largest -> smallest so smaller elements always receive higher z-index
   const elements = sortOverlayElementsByArea(listEditableElements(spec));
+  const checking = liveDrag?.key ?? selectedKey;
+  const conflicts = findLayoutConflicts(elements, checking, liveDrag?.bbox);
+  const outlined = new Set(conflicts.map((item) => item.key));
+  const activeBox = liveDrag?.bbox ?? elements.find((item) => item.key === checking)?.bbox;
+  const warning = conflicts.length ? "可能与" + conflicts.map((item) => item.label).join("、") + "重叠" : "";
   const renderedMap = new Map<LayoutElementKey, ReturnType<typeof listEditableElements>[number]>();
   if (renderedSpec) {
     for (const item of listEditableElements(renderedSpec)) {
@@ -517,6 +523,7 @@ export function LayoutEditorOverlay({
             tabIndex={0}
             aria-label={`编辑元素 ${item.label}`}
             aria-pressed={isSelected}
+            aria-description={checking === item.key && warning ? warning : undefined}
             onPointerEnter={() => setHoveredKey(item.key)}
             onPointerLeave={() => setHoveredKey((prev) => (prev === item.key ? null : prev))}
             onPointerDown={(e) => beginDrag(e, item.key, bbox, "move")}
@@ -529,6 +536,7 @@ export function LayoutEditorOverlay({
               width: `${pct.width}%`,
               height: `${pct.height}%`,
               zIndex,
+              outline: outlined.has(item.key) ? "2px solid #d97706" : undefined,
               willChange: liveDrag?.key === item.key ? "left, top, width, height" : undefined,
             }}
             className={`absolute cursor-move ${
@@ -643,6 +651,10 @@ export function LayoutEditorOverlay({
       })}
 
       {/* PPT-style smart snap guide lines (active only while dragging) */}
+      {warning && <div role="status" style={(activeBox?.[1] ?? 0) < 0.5 ? { top: 4 } : { bottom: 4 }}
+        className="absolute left-1/2 -translate-x-1/2 z-[260] pointer-events-none max-w-[90%] px-2 py-1 text-[11px] text-amber-950 bg-amber-100 rounded shadow-sm">
+        {warning}
+      </div>}
       {liveDrag &&
         snapGuides.vertical.map((x, i) => (
           <div

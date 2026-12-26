@@ -8,6 +8,7 @@ import {
   Eye,
   EyeOff,
   FolderPlus,
+  GripVertical,
   Layers,
   Maximize2,
   Palette,
@@ -34,7 +35,9 @@ export function LayerSwatch({ layer }: { layer: LayerItem }) {
     const discreteColors = getDiscreteColors(layer.colormap);
     const isClassified = Boolean(layer.classifyMethod && layer.classifyMethod !== "continuous");
     if (discreteColors || isClassified) {
-      const blocks = discreteColors || getSteppedColors(layer.colormap, layer.numClasses ?? 5);
+      const blocks = isClassified && layer.classifyMethod !== "unique"
+        ? getSteppedColors(layer.colormap, layer.numClasses ?? 5)
+        : discreteColors ?? getSteppedColors(layer.colormap, 8);
       return (
         <div className="mt-1 pl-5 pr-1">
           <div className="h-2.5 w-full rounded-[2px] border border-[#cbd5d0] flex overflow-hidden">
@@ -53,8 +56,10 @@ export function LayerSwatch({ layer }: { layer: LayerItem }) {
     );
   }
   const gtype = (layer.geometryType || "").toLowerCase();
-  const vecMode = resolveVectorStyleMode(layer);
-  const vecPalette = resolveVectorPalette(layer);
+  const vecMode = layer.vectorStatsState ? "single" : resolveVectorStyleMode(layer);
+  const palette = resolveVectorPalette(layer);
+  const vecPalette = vecMode === "unique" && layer.vectorCategories?.length && palette.length
+    ? layer.vectorCategories.map((_, i) => palette[i % palette.length]) : palette;
   if (vecMode === "continuous" && layer.styleField) {
     const bg = getContinuousCss(layer.vectorColormap || "nordic_snow");
     return (
@@ -68,7 +73,7 @@ export function LayerSwatch({ layer }: { layer: LayerItem }) {
     return (
       <div className="mt-1 pl-5 pr-1 flex items-center gap-1">
         <div className="flex-1 h-2 rounded-[2px] overflow-hidden flex border border-[#cbd5d0]">
-          {vecPalette.slice(0, 6).map((hex, i) => (
+          {vecPalette.map((hex, i) => (
             <span key={i} className="flex-1 h-full" style={{ background: hex }} />
           ))}
         </div>
@@ -132,6 +137,7 @@ export function ContentsPane() {
     toggleLayerVisible,
     toggleLayerSolo,
     moveLayer,
+    reorderLayer,
     resetLayerOrder,
     removeLayer,
     zoomToLayer,
@@ -147,6 +153,9 @@ export function ContentsPane() {
     intermediate: true,
   });
   const prevHasResultRef = useRef(false);
+  const draggedLayerIdRef = useRef<string | null>(null);
+  const [draggedLayerId, setDraggedLayerId] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ id: string; position: "before" | "after" } | null>(null);
 
   useEffect(() => {
     const hasResult = layers.some((l) => l.role === "result");
@@ -254,8 +263,7 @@ export function ContentsPane() {
               </button>
 
               {isOpen &&
-                groupLayers.map((lyr) => {
-                  const idx = layers.findIndex((x) => x.id === lyr.id);
+                groupLayers.map((lyr, groupIdx) => {
                   const isActive = lyr.id === resolvedActiveId;
                   const isSolo = soloLayerId === lyr.id;
                   const isCited = selectedLayerPaths.includes(lyr.path);
@@ -265,14 +273,53 @@ export function ContentsPane() {
                     <div
                       key={lyr.id}
                       onClick={() => setActiveLayerId(lyr.id)}
-                      className={`group py-2.5 px-4 cursor-pointer transition-colors border-l-2 ${
+                      draggable={!q}
+                      onDragStart={(event) => {
+                        if (q) {
+                          event.preventDefault();
+                          return;
+                        }
+                        draggedLayerIdRef.current = lyr.id;
+                        setDraggedLayerId(lyr.id);
+                        event.dataTransfer.effectAllowed = "move";
+                        event.dataTransfer.setData("text/plain", lyr.id);
+                      }}
+                      onDragOver={(event) => {
+                        const source = layers.find((item) => item.id === draggedLayerIdRef.current);
+                        if (q || !source || source.role !== lyr.role || source.id === lyr.id) {
+                          setDropTarget(null);
+                          return;
+                        }
+                        event.preventDefault();
+                        event.dataTransfer.dropEffect = "move";
+                        const bounds = event.currentTarget.getBoundingClientRect();
+                        const position = event.clientY < bounds.top + bounds.height / 2 ? "before" : "after";
+                        setDropTarget((current) => current?.id === lyr.id && current.position === position ? current : { id: lyr.id, position });
+                      }}
+                      onDrop={(event) => {
+                        event.preventDefault();
+                        const sourceId = draggedLayerIdRef.current;
+                        const bounds = event.currentTarget.getBoundingClientRect();
+                        const position = event.clientY < bounds.top + bounds.height / 2 ? "before" : "after";
+                        if (!q && sourceId) reorderLayer(sourceId, lyr.id, position);
+                        draggedLayerIdRef.current = null;
+                        setDraggedLayerId(null);
+                        setDropTarget(null);
+                      }}
+                      onDragEnd={() => {
+                        draggedLayerIdRef.current = null;
+                        setDraggedLayerId(null);
+                        setDropTarget(null);
+                      }}
+                      className={`group relative py-2.5 px-4 cursor-pointer transition-colors border-l-2 ${
                         isActive
                           ? "bg-[#e6e5df] border-[#b52a24]"
                           : "border-transparent hover:bg-[#f4f4f1]"
-                      }`}
+                      } ${draggedLayerId === lyr.id ? "opacity-50" : ""} ${dropTarget?.id === lyr.id ? dropTarget.position === "before" ? "border-t-2 border-t-[#0f766e]" : "border-b-2 border-b-[#0f766e]" : ""}`}
                     >
                       <div className="flex items-center justify-between gap-1.5">
                         <div className="flex items-center gap-2 min-w-0">
+                          {!q && <GripVertical size={12} className="shrink-0 text-[#9b9a93] opacity-0 group-hover:opacity-100 transition-opacity" aria-label="拖动排序" />}
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
@@ -319,7 +366,7 @@ export function ContentsPane() {
                           >
                             <AtSign size={11} />
                           </button>
-                          <div className="flex items-center gap-0.5 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity text-[#4b5b63]">
+                          <div className="layer-actions flex items-center gap-0.5 shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity text-[#4b5b63]">
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
@@ -360,6 +407,7 @@ export function ContentsPane() {
                               onClick={(e) => {
                                 e.stopPropagation();
                                 setActiveTab("map");
+                                setActiveLayerId(lyr.id);
                                 setAttrLayerPath(lyr.path);
                               }}
                               title="属性表"
@@ -368,7 +416,7 @@ export function ContentsPane() {
                               <Table2 size={11} />
                             </button>
                           )}
-                          {idx > 0 && (
+                          {!q && groupIdx > 0 && (
                             <button
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -380,7 +428,7 @@ export function ContentsPane() {
                               <ArrowUp size={11} />
                             </button>
                           )}
-                          {idx < layers.length - 1 && (
+                          {!q && groupIdx < groupLayers.length - 1 && (
                             <button
                               onClick={(e) => {
                                 e.stopPropagation();

@@ -79,7 +79,13 @@ Launch in any of the 4 modes:
 | **③ STDIO MCP Server (`gis-agent-mcp`)** | `uv run --no-sync gis-agent-mcp --project "path/to/data"` | Mount Ring 1 tools & Skills in Claude Code / Codex / Cursor / Antigravity |
 | **④ Build Standalone Desktop Installer (`.exe` / `.dmg`)** | Windows: `pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_desktop.ps1`<br>macOS: `bash scripts/build_desktop_mac.sh` | Locally build Windows `.exe` or macOS Apple Silicon `.dmg` installer (requires Rust `1.90+`) |
 
-> **Note on Binary Artifacts**: The packaged `.exe` installer (`~164 MB`) and portable `.zip` (`~258 MB`) embed a complete standalone Python 3.12 spatial runtime and are gitignored (`dist/`) to keep the repository lightweight. During active development, build them locally via `scripts/build_desktop.ps1` or run `opengis studio` directly.
+Desktop builds include Python 3.12 and the `cartography` dependencies by default. To bundle the full `geo` extra, pass `--full-runtime` on macOS or `-FullRuntime` on Windows. Build artifacts stay in the ignored `dist/` directory.
+
+For single thematic maps, choose **AI 首轮排版** to generate a local draft and request one layout review from the configured model. By default the request includes page dimensions, component bounds, font sizes and diagnostic flags. The optional thumbnail includes map contents and labels and requires image input. The model can suggest positions and font sizes. The studio preserves layer styles and class breaks and keeps the original draft if the request fails, the proposal is invalid or the local checks detect a regression.
+
+The editor opens automatically for manual adjustments. Dragging shows possible overlaps between component bounds. Apply changes to refresh the rendered image and diagnostics. Manual edits, rerenders and history restores use no model tokens. The editor keeps the last ten sets of layout parameters per figure. Keep the source data, script and figure folder together for local rerendering.
+
+Choose **本地出图 · 0 Token** to export PNG and SVG without a model key. Multi-panel compositions and online basemaps use the separate Agent action, which can make multiple model calls.
 
 ### 2. Global CLI Install, DSH Plugin & Credentials
 

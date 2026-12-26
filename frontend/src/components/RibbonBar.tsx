@@ -1,5 +1,7 @@
 import {
   BoxSelect,
+  Maximize2,
+  Minimize2,
   Crosshair,
   FolderPlus,
   Focus,
@@ -23,7 +25,7 @@ const MAP_TOOLS: Array<{ id: MapToolMode; icon: any; label: string }> = [
   { id: "select_fid", icon: MousePointerClick, label: "点选" },
 ];
 
-export function RibbonBar() {
+export function RibbonBar({ focus, onFocus }: { focus: boolean; onFocus: (value: boolean) => void }) {
   const {
     isTauri,
     layers,
@@ -48,6 +50,7 @@ export function RibbonBar() {
   const activeLayer = layers.find((l) => l.id === activeLayerId) ?? layers[0] ?? null;
 
   const openData = async () => {
+    onFocus(false);
     if (!isTauri) {
       setActiveTab("map");
       setPickerOpen(!pickerOpen);
@@ -71,8 +74,8 @@ export function RibbonBar() {
         </button>
         <button
           className="strip-btn"
-          aria-pressed={leftPaneOpen}
-          onClick={() => setLeftPaneOpen(!leftPaneOpen)}
+          aria-pressed={leftPaneOpen && !focus}
+          onClick={() => { onFocus(false); setLeftPaneOpen(focus || !leftPaneOpen); }}
           title="显示或隐藏左侧图层内容栏"
         >
           <Layers size={14} />
@@ -104,6 +107,7 @@ export function RibbonBar() {
               setActiveTab("map");
               setMapTool(id);
             }}
+            aria-label={label}
             title={label}
           >
             <Icon size={14} />
@@ -141,10 +145,15 @@ export function RibbonBar() {
           代码证据
         </button>
         <span className="swiss-sep-v mx-1.5 self-center" aria-hidden="true" />
+        <button className="strip-btn self-center" type="button" aria-pressed={focus}
+          title={focus ? "恢复面板 (Esc)" : "专注看图，临时隐藏左右面板"}
+          aria-label={focus ? "恢复面板" : "专注看图"} onClick={() => onFocus(!focus)}>
+          {focus ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+        </button>
         <button
           className="strip-btn self-center"
-          aria-pressed={rightPaneOpen}
-          onClick={() => setRightPaneOpen(!rightPaneOpen)}
+          aria-pressed={rightPaneOpen && !focus}
+          onClick={() => { onFocus(false); setRightPaneOpen(focus || !rightPaneOpen); }}
           title="显示或隐藏右侧对话栏"
         >
           <PanelRight size={14} />

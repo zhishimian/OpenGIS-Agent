@@ -209,6 +209,7 @@ class WorkspaceService:
             provider = settings.get("provider") or cfg.model.provider
             model_name = settings.get("model") or cfg.model.model
             base_url = settings.get("base_url") or cfg.model.base_url
+            explicit_vision = settings.get("supports_images")
             if (provider, model_name, base_url) != (cfg.model.provider, cfg.model.model, cfg.model.base_url):
                 default_url = {
                     "deepseek": "https://api.deepseek.com",
@@ -220,9 +221,9 @@ class WorkspaceService:
                 tok = "deepseek-ai/DeepSeek-V4.1-Flash-1017" if provider == "deepseek" else "bytes"
                 from gis_agent.config import infer_model_supports_images
 
-                explicit_vision = settings.get("supports_images")
                 vis_on = bool(explicit_vision) if explicit_vision is not None else (
-                    infer_model_supports_images(model_name) or cfg.model.supports_images
+                    cfg.model.supports_images if model_name == cfg.model.model or "GIS_AGENT_VISION" in os.environ
+                    else infer_model_supports_images(model_name)
                 )
                 new_model = ModelConfig(
                     model=model_name,
@@ -241,6 +242,9 @@ class WorkspaceService:
                     "compatible": "LLM_API_KEY",
                 }.get(provider, cfg.api_key_env)
                 cfg = replace(cfg, model=new_model, api_key_env=api_env)
+            elif explicit_vision is not None:
+                cfg = replace(cfg, model=replace(cfg.model, supports_images=bool(explicit_vision),
+                                                 image_tokens=(cfg.model.image_tokens or 1024) if explicit_vision else 0))
 
             qgis_dir = settings.get("qgis_dir")
             if isinstance(qgis_dir, str) and qgis_dir.strip():
@@ -272,6 +276,7 @@ class WorkspaceService:
         source = "env" if env_val else ("keyring" if keyring_val else ("runtime" if runtime_val else "none"))
         return {
             "configured": configured,
+            "supports_images": cfg.model.supports_images,
             "source": source,
             "provider": cfg.model.provider,
             "model": cfg.model.model,

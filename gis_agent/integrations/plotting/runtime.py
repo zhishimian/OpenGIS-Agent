@@ -869,10 +869,12 @@ def _compute_cartography_hygiene_diagnostics(
     duplicate_legends: list[str] = []
     alignment_issues: list[str] = []
     try:
-        vis_legends: list[tuple[str, set[str]]] = []
+        vis_legends: list[tuple[set[str], tuple | None]] = []
         stop_words = {"the", "and", "with", "within", "total", "area", "per", "line"}
-        for idx_lg, lg in enumerate([*figure.findobj(Legend), *getattr(figure, "legends", [])]):
-            if not lg.get_visible():
+        # De-duplicate the same object while retaining distinct axes and figure legends.
+        legends = list(dict.fromkeys([*figure.findobj(Legend), *getattr(figure, "legends", [])]))
+        for lg in legends:
+            if not lg.get_visible() or (lg.axes is not None and not lg.axes.get_visible()):
                 continue
             tokens: set[str] = set()
             for t in lg.get_texts():
@@ -881,11 +883,22 @@ def _compute_cartography_hygiene_diagnostics(
                     if tok not in stop_words:
                         tokens.add(tok)
             if tokens:
-                vis_legends.append((f"legend_{idx_lg}", tokens))
-        for i in range(len(vis_legends)):
-            for j in range(i + 1, len(vis_legends)):
-                shared = sorted(vis_legends[i][1] & vis_legends[j][1])
-                if len(shared) >= 2 or (shared and (vis_legends[i][1] <= vis_legends[j][1] or vis_legends[j][1] <= vis_legends[i][1])):
+                # A short label can share a single thematic word. Require a matching symbol as well.
+                handles = getattr(lg, "legend_handles", None) or getattr(lg, "legendHandles", [])
+                symbol = None
+                if len(handles) == 1 and handles[0] is not None:
+                    handle = handles[0]
+                    style = tuple(str(getattr(handle, key)()) for key in (
+                        "get_facecolor", "get_edgecolor", "get_color", "get_marker", "get_linestyle", "get_hatch"
+                    ) if hasattr(handle, key))
+                    if style:
+                        symbol = (type(handle), style)
+                vis_legends.append((tokens, symbol))
+        for i, (words, symbol) in enumerate(vis_legends):
+            for other, other_symbol in vis_legends[i + 1:]:
+                shared = sorted(words & other)
+                same_symbol = symbol is not None and symbol == other_symbol
+                if len(shared) >= 2 or (shared and (words <= other or other <= words or same_symbol)):
                     duplicate_legends.append(f"duplicate legends share entries: {shared[:4]}")
 
         # 框线语言一致性 & 侧栏左对齐检测

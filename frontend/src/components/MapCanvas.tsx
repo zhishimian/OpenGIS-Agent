@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import maplibregl from "maplibre-gl";
 import { Check, FolderPlus, Map as MapIcon, Layers, Trash2, X } from "lucide-react";
+import { MapCoordinates } from "./MapCoordinates";
 import { api } from "../api/client";
 import { useStudioStore } from "../store/useStudioStore";
 import { computeLayersUnionBbox, formatLayerDisplayName, isValidWgs84Bbox } from "../utils/layerOrder";
@@ -232,6 +233,7 @@ import {
   filterCrsPresets,
   findCrsPreset,
   formatCrsShortLabel,
+  resolveSheetCrs,
   recommendCrsPreset,
 } from "../utils/crsPresets";
 
@@ -248,7 +250,7 @@ function syncProjection(map: maplibregl.Map, globe: boolean) {
 const SYSTEM_PREFIXES = ["ogis-user-aoi-", "ogis-highlight-"];
 
 function extractBusinessLayerId(styleLayerId: string): string {
-  const m = /^ogis-(.+)-(fill|line|pt|raster)$/.exec(styleLayerId);
+  const m = /^ogis-(.+)-(fill|line|pt|pt-sym|raster)$/.exec(styleLayerId);
   return m ? m[1] : styleLayerId.slice(5);
 }
 
@@ -258,6 +260,9 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
     isTauri,
     layers,
     activeLayerId,
+    selectedLayerPaths,
+    activeSessionId,
+    setActiveLayerId,
     files,
     basemap,
     basemapLabels,
@@ -312,6 +317,9 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
   const pendingFitBoundsRef = useRef<[number, number, number, number] | null>(null);
   const rasterSourceMetaRef = useRef<Map<string, { url: string; coordsKey: string }>>(new Map());
   const rasterSourceListenersRef = useRef<Map<string, (ev: maplibregl.MapSourceDataEvent) => void>>(new Map());
+  const vectorSourceDataRef = useRef<Map<string, unknown>>(new Map());
+  const highlightFeatureRef = useRef<unknown>(undefined);
+  const aoiGeometryKeyRef = useRef<unknown>(undefined);
   const terrainActive = terrainEnabled && basemap !== "offline" && !missingProvider;
   const globeRef = useRef(globeEnabled);
   globeRef.current = globeEnabled;
@@ -335,7 +343,7 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
     distortion_hint: string;
   } | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
-  const studyBbox = computeLayersUnionBbox(layers);
+  const studyBbox = computeLayersUnionBbox(layers.filter((layer) => selectedLayerPaths.length ? selectedLayerPaths.includes(layer.path) : layer.visible));
   const studyBboxKey = studyBbox ? studyBbox.map((v) => v.toFixed(2)).join(",") : "";
   const recommendedCrsValue = recommendCrsPreset(studyBbox);
   const crsTriggerRef = useRef<HTMLButtonElement>(null);
@@ -348,14 +356,13 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
   const viewportTimerRef = useRef<number | null>(null);
   const viewportControllersRef = useRef<Map<string, AbortController>>(new Map());
   const lastViewportRef = useRef<Map<string, { bbox: [number, number, number, number]; zoom: number }>>(new Map());
+  const identifyRequestSeqRef = useRef(0);
 
   const [bboxRect, setBboxRect] = useState<[number, number, number, number] | null>(null);
   const [polyVerts, setPolyVerts] = useState<Array<[number, number]>>([]);
-  const [cursorInfo, setCursorInfo] = useState<{ lon: number; lat: number; zoom: number }>({
-    lon: 118.8,
-    lat: 32.1,
-    zoom: 5.0,
-  });
+  const cursor = useRef({ lon: 118.8, lat: 32.1 });
+  const sheetCrs = resolveSheetCrs(activeCrs, studyBbox);
+  const [attrTruncated, setAttrTruncated] = useState(false);
 
   // Attribute drawer state
   const [attrRows, setAttrRows] = useState<any[]>([]);
@@ -398,24 +405,7 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
       syncProjection(map, globeRef.current);
       syncMapLayers();
     };
-    const onMoveCursor = (ev: maplibregl.MapMouseEvent) => {
-      setCursorInfo({
-        lon: ev.lngLat.lng,
-        lat: ev.lngLat.lat,
-        zoom: map.getZoom(),
-      });
-    };
-    const onZoomUpdate = () => {
-      const c = map.getCenter();
-      setCursorInfo((prev) => ({
-        lon: prev?.lon ?? c.lng,
-        lat: prev?.lat ?? c.lat,
-        zoom: map.getZoom(),
-      }));
-    };
     map.on("style.load", onStyleLoad);
-    map.on("mousemove", onMoveCursor);
-    map.on("zoomend", onZoomUpdate);
     mapRef.current = map;
     const observer = new ResizeObserver(() => {
       const el = map.getContainer();
@@ -439,8 +429,6 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
 
     return () => {
       map.off("style.load", onStyleLoad);
-      map.off("mousemove", onMoveCursor);
-      map.off("zoomend", onZoomUpdate);
       if (viewportTimerRef.current !== null) {
         window.clearTimeout(viewportTimerRef.current);
       }
@@ -584,7 +572,10 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
   // Fit bounds when triggered (strict WGS84 sanity check)
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !isValidWgs84Bbox(fitBoundsTarget)) return;
+    if (!map || !isValidWgs84Bbox(fitBoundsTarget)) {
+      pendingFitBoundsRef.current = null;
+      return;
+    }
     const el = map.getContainer();
     if (el.clientWidth === 0 || el.clientHeight === 0) {
       pendingFitBoundsRef.current = fitBoundsTarget;
@@ -599,7 +590,7 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
       ],
       { padding: 36, duration: 550, maxZoom: 15 }
     );
-  }, [fitBoundsSeq]);
+  }, [fitBoundsSeq, fitBoundsTarget]);
 
   // Sync OpenGIS layers into MapLibre style with explicit Z-order and preserved system overlays
   const syncMapLayers = () => {
@@ -620,6 +611,9 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
         }
       }
     }
+    for (const cachedId of Array.from(vectorSourceDataRef.current.keys())) {
+      if (!activeIds.has(cachedId)) vectorSourceDataRef.current.delete(cachedId);
+    }
 
     for (const styleLyr of map.getStyle().layers || []) {
       if (!styleLyr.id.startsWith("ogis-")) continue;
@@ -628,6 +622,12 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
       if (!activeIds.has(lid) && map.getLayer(styleLyr.id)) {
         map.removeLayer(styleLyr.id);
       }
+    }
+
+    // MapLibre requires all dependent style layers to be removed first.
+    for (const id of Object.keys(map.getStyle().sources || {})) {
+      if (!id.startsWith("ogis-") || id === "ogis-highlight" || id === "ogis-user-aoi") continue;
+      if (!activeIds.has(id.slice(5)) && map.getSource(id)) map.removeSource(id);
     }
 
     const drawOrderIds: string[] = [];
@@ -639,8 +639,10 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
         const existingSrc = map.getSource(srcId) as maplibregl.GeoJSONSource | undefined;
         if (!existingSrc) {
           map.addSource(srcId, { type: "geojson", data: lyr.geojson as any });
-        } else {
+          vectorSourceDataRef.current.set(lyr.id, lyr.geojson);
+        } else if (vectorSourceDataRef.current.get(lyr.id) !== lyr.geojson) {
           existingSrc.setData(lyr.geojson as any);
+          vectorSourceDataRef.current.set(lyr.id, lyr.geojson);
         }
         const fillId = `ogis-${lyr.id}-fill`;
         const lineId = `ogis-${lyr.id}-line`;
@@ -681,8 +683,8 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
         const ptShape = lyr.pointShape || "circle";
         const ptSymId = `${ptId}-sym`;
         const ptStrokeColor = lyr.pointStrokeColor || "#ffffff";
-        const ptStrokeWidth = lyr.pointStrokeWidth ?? 1.2;
-        const useSymbolShape = ptShape !== "circle";
+        const ptStrokeWidth = lyr.pointStrokeWidth ?? 1;
+        const useSymbolShape = ptShape !== "circle" && lyr.vectorStyleMode !== "continuous";
 
         if (!map.getLayer(ptId)) {
           map.addLayer({
@@ -697,6 +699,7 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
               "circle-stroke-width": ptStrokeWidth,
               "circle-stroke-color": ptStrokeColor,
               "circle-opacity": lyr.opacity,
+              "circle-stroke-opacity": lyr.opacity,
             },
           });
         } else {
@@ -706,11 +709,14 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
           map.setPaintProperty(ptId, "circle-stroke-width", ptStrokeWidth);
           map.setPaintProperty(ptId, "circle-stroke-color", ptStrokeColor);
           map.setPaintProperty(ptId, "circle-opacity", lyr.opacity);
+          map.setPaintProperty(ptId, "circle-stroke-opacity", lyr.opacity);
         }
 
         if (useSymbolShape) {
-          const iconId = ensurePointShapeIcon(map, ptShape, lyr.color, ptStrokeColor, ptStrokeWidth);
-          const iconScale = Math.max(0.3, (lyr.pointSize ?? 5) / 8);
+          const iconId = buildVectorColorExpression(lyr, (color) =>
+            ensurePointShapeIcon(map, ptShape, color, ptStrokeColor, ptStrokeWidth));
+          const iconScale: maplibregl.DataDrivenPropertyValueSpecification<number> =
+            typeof ptRadius === "number" ? Math.max(0.3, ptRadius / 5.5) : ["/", ptRadius, 5.5];
           if (!map.getLayer(ptSymId)) {
             map.addLayer({
               id: ptSymId,
@@ -808,8 +814,10 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
     const existingHl = map.getSource(hlSrcId) as maplibregl.GeoJSONSource | undefined;
     if (!existingHl) {
       map.addSource(hlSrcId, { type: "geojson", data: hlData });
-    } else {
+      highlightFeatureRef.current = hlFeature ?? null;
+    } else if (highlightFeatureRef.current !== (hlFeature ?? null)) {
       existingHl.setData(hlData);
+      highlightFeatureRef.current = hlFeature ?? null;
     }
     if (!map.getLayer("ogis-highlight-fill")) {
       map.addLayer({
@@ -864,11 +872,14 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
     const aoiData: GeoJsonFeatureCollection = aoiGeom
       ? { type: "FeatureCollection", features: [{ type: "Feature", properties: {}, geometry: aoiGeom as any }] }
       : { type: "FeatureCollection", features: [] };
+    const aoiDataKey = state.drawnGeometryGeojson ?? (state.drawnBboxWgs84 ? state.drawnBboxWgs84.join(",") : null);
     const existingAoi = map.getSource(aoiSrcId) as maplibregl.GeoJSONSource | undefined;
     if (!existingAoi) {
       map.addSource(aoiSrcId, { type: "geojson", data: aoiData });
-    } else {
+      aoiGeometryKeyRef.current = aoiDataKey;
+    } else if (aoiGeometryKeyRef.current !== aoiDataKey) {
       existingAoi.setData(aoiData);
+      aoiGeometryKeyRef.current = aoiDataKey;
     }
     if (!map.getLayer("ogis-user-aoi-fill")) {
       map.addLayer({
@@ -896,31 +907,40 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
       "ogis-user-aoi-fill",
       "ogis-user-aoi-line",
     ];
-    for (const styleLayerId of stackOrder) {
-      if (map.getLayer(styleLayerId)) {
-        map.moveLayer(styleLayerId);
-      }
+    const desiredStack = stackOrder.filter((styleLayerId) => Boolean(map.getLayer(styleLayerId)));
+    const desiredIds = new Set(desiredStack);
+    const currentStack = (map.getStyle().layers || [])
+      .map((styleLayer) => styleLayer.id)
+      .filter((styleLayerId) => desiredIds.has(styleLayerId));
+    const stackIsOrdered = currentStack.length === desiredStack.length &&
+      currentStack.every((styleLayerId, index) => styleLayerId === desiredStack[index]);
+    if (!stackIsOrdered) {
+      for (const styleLayerId of desiredStack) map.moveLayer(styleLayerId);
     }
   };
 
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    if (styleReadyRef.current) {
-      syncMapLayers();
-    } else {
-      const onStyle = () => syncMapLayers();
-      map.once("style.load", onStyle);
-      return () => {
-        map.off("style.load", onStyle);
-      };
-    }
+    if (styleReadyRef.current) syncMapLayers();
   }, [layers, basemap, basemapLabels, carto_api_key, tianditu_token, highlightedFeature, drawnBboxWgs84, drawnGeometryGeojson]);
 
   // Viewport-adaptive debounced reload for truncated large vector layers
+  const viewportLayerIds = JSON.stringify(layers.filter((l) => l.visible && l.truncated && !l.loading).map((l) => l.id).sort());
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
+    const visible = new Set<string>(JSON.parse(viewportLayerIds));
+    for (const id of lastViewportRef.current.keys()) {
+      if (!visible.has(id)) lastViewportRef.current.delete(id);
+    }
+    for (const [id, controller] of viewportControllersRef.current) {
+      if (!visible.has(id)) {
+        controller.abort();
+        viewportControllersRef.current.delete(id);
+      }
+    }
+    if (!visible.size) return;
 
     const triggerReload = () => {
       if (viewportTimerRef.current !== null) {
@@ -954,6 +974,7 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
               viewBbox[2] <= prev.bbox[2] &&
               viewBbox[3] <= prev.bbox[3];
             if (zoomDiff < 0.35 && insidePrev) {
+              viewportControllersRef.current.get(lyr.id)?.abort();
               continue;
             }
           }
@@ -969,19 +990,41 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
           viewportControllersRef.current.get(lyr.id)?.abort();
           const ctrl = new AbortController();
           viewportControllersRef.current.set(lyr.id, ctrl);
-          lastViewportRef.current.set(lyr.id, { bbox: padded, zoom });
-          void refreshLayerViewport(lyr.id, padded, zoom, ctrl.signal);
+          void refreshLayerViewport(lyr.id, padded, zoom, ctrl.signal).then((loaded) => {
+            if (viewportControllersRef.current.get(lyr.id) !== ctrl) return;
+            viewportControllersRef.current.delete(lyr.id);
+            if (loaded) lastViewportRef.current.set(lyr.id, { bbox: padded, zoom });
+          });
         }
       }, 300);
     };
 
     map.on("moveend", triggerReload);
+    triggerReload();
     return () => {
+      if (viewportTimerRef.current !== null) window.clearTimeout(viewportTimerRef.current);
       map.off("moveend", triggerReload);
     };
-  }, [refreshLayerViewport]);
+  }, [refreshLayerViewport, viewportLayerIds]);
 
   // Interactive mouse tool handlers
+  const visibleLayerIds = JSON.stringify(layers.filter((l) => l.visible).map((l) => l.id).sort());
+  useLayoutEffect(() => {
+    setIdentifyPopup(null);
+    return () => { ++identifyRequestSeqRef.current; };
+  }, [mapTool, visibleLayerIds, activeSessionId, setIdentifyPopup]);
+
+  useEffect(() => {
+    bboxStartRef.current = null;
+    setBboxRect(null);
+    setPolyVerts([]);
+  }, [mapTool, activeSessionId]);
+
+  const dismissIdentify = () => {
+    ++identifyRequestSeqRef.current;
+    setIdentifyPopup(null);
+  };
+
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -995,6 +1038,7 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
     const onClick = async (e: maplibregl.MapMouseEvent) => {
       const { lng, lat } = e.lngLat;
       if (mapTool === "identify") {
+        const requestSeq = ++identifyRequestSeqRef.current;
         const visLayers = layers.filter((l) => l.visible).map((l) => ({ path: l.path, type: l.kind }));
         if (!visLayers.length) {
           setToast("请先开启至少一个可见图层");
@@ -1002,9 +1046,10 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
         }
         try {
           const res = await api.identify({ lon: lng, lat, zoom: map.getZoom(), layers: visLayers });
+          if (requestSeq !== identifyRequestSeqRef.current) return;
           setIdentifyPopup(res);
         } catch (err: any) {
-          setToast(err?.message || "Identify 查询失败");
+          if (requestSeq === identifyRequestSeqRef.current) setToast(err?.message || "Identify 查询失败");
         }
       } else if (mapTool === "select_fid") {
         const feats = map
@@ -1013,11 +1058,18 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
         const hit = feats[0];
         const fid = hit?.properties?._fid;
         if (typeof fid === "number") {
-          setSelectedFids(selectedFids.includes(fid) ? selectedFids.filter((x) => x !== fid) : [...selectedFids, fid]);
           const lid = extractBusinessLayerId(hit.layer.id);
           const ownerLayer = layers.find((l) => l.id === lid);
           if (ownerLayer) {
-            void highlightAttributeRow(ownerLayer.path, fid, null);
+            const ids = activeLayerId === lid ? selectedFids : [];
+            setActiveLayerId(lid);
+            if (ids.includes(fid)) {
+              setSelectedFids(ids.filter((x) => x !== fid));
+              clearHighlight();
+            } else {
+              setSelectedFids([...ids, fid]);
+              void highlightAttributeRow(ownerLayer.path, fid, null);
+            }
           }
         }
       } else if (mapTool === "polygon") {
@@ -1052,7 +1104,6 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
         Number(ne.lat.toFixed(6)),
       ]);
       setMapTool("pan");
-      syncMapLayers();
     };
 
     map.on("click", onClick);
@@ -1066,40 +1117,62 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
       map.off("mouseup", onMouseUp);
       map.dragPan.enable();
     };
-  }, [mapTool, layers, selectedFids]);
+  }, [mapTool, layers, selectedFids, activeLayerId]);
 
   // Tauri native drag-and-drop absolute file path support
   useEffect(() => {
     if (!isTauri) return;
     let unlisten: (() => void) | null = null;
+    let cancelled = false;
     void (async () => {
       const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-      unlisten = await getCurrentWebviewWindow().onDragDropEvent(async (event) => {
+      const cleanup = await getCurrentWebviewWindow().onDragDropEvent(async (event) => {
         if (event.payload.type === "drop") {
           for (const filePath of event.payload.paths) {
             await attachAndAddLayer(filePath);
           }
         }
       });
+      if (cancelled) cleanup();
+      else unlisten = cleanup;
     })();
     return () => {
+      cancelled = true;
       unlisten?.();
     };
   }, [isTauri]);
 
   // Load attributes drawer when active
-  useEffect(() => {
+  useLayoutEffect(() => {
+    setAttrPage(1);
+    setAttrQuery("");
+  }, [attrLayerPath]);
+
+  useLayoutEffect(() => {
     if (!attrLayerPath) return;
-    void (async () => {
+    const controller = new AbortController();
+    setAttrRows([]);
+    setAttrFields([]);
+    setAttrTotal(0);
+    setAttrTruncated(false);
+    const timer = window.setTimeout(async () => {
       try {
-        const res = await api.getAttributes(attrLayerPath, { page: attrPage, page_size: 50, query: attrQuery || undefined });
+        const res = await api.getAttributes(attrLayerPath, {
+          page: attrPage, page_size: 50, query: attrQuery || undefined, signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
         setAttrFields(res.fields || []);
         setAttrRows(res.rows || []);
         setAttrTotal(res.total || 0);
+        setAttrTruncated(Boolean(res.truncated));
       } catch (err: any) {
-        setToast(err?.message || "读取属性表失败");
+        if (!controller.signal.aborted) setToast(err?.message || "读取属性表失败");
       }
-    })();
+    }, attrQuery ? 200 : 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [attrLayerPath, attrPage, attrQuery]);
 
   const finishPolygon = () => {
@@ -1113,7 +1186,6 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
     );
     setPolyVerts([]);
     setMapTool("pan");
-    syncMapLayers();
   };
 
   const spatialFiles = files.filter(
@@ -1133,6 +1205,7 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
     }
   };
   const showStart = layers.length === 0 && basemap === "offline" && mapTool === "pan" && !pickerOpen;
+  const tableLayer = layers.find((l) => l.path === attrLayerPath);
   const activeVecLayer =
     layers.find((l) => l.id === activeLayerId && l.kind === "vector") ??
     layers.find((l) => l.kind === "vector") ??
@@ -1291,7 +1364,7 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
               <span className="font-mono">
                 Identify ({identifyPopup.lon.toFixed(4)}, {identifyPopup.lat.toFixed(4)})
               </span>
-              <button onClick={() => setIdentifyPopup(null)} className="cursor-pointer"><X className="w-3.5 h-3.5" /></button>
+              <button onClick={dismissIdentify} className="cursor-pointer"><X className="w-3.5 h-3.5" /></button>
             </div>
             <div className="p-2.5 overflow-y-auto space-y-2.5">
               {identifyPopup.results.map((r, i) => (
@@ -1324,7 +1397,7 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
               <button
                 onClick={() => {
                   setClickedPoint([Number(identifyPopup.lon.toFixed(6)), Number(identifyPopup.lat.toFixed(6))]);
-                  setIdentifyPopup(null);
+                  dismissIdentify();
                 }}
                 className="px-2.5 py-1 rounded bg-sky-600 text-white text-[11px] hover:bg-sky-500 cursor-pointer"
               >
@@ -1338,10 +1411,7 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
       {/* Bottom ArcGIS Pro Status Strip */}
       <div className="h-7 px-3 bg-[#f8faf9] border-t border-[#d8e0dc] flex items-center justify-between text-[11px] text-[#4b5b63] shrink-0">
         <div className="flex items-center gap-3 font-mono min-w-0">
-          <span className="shrink-0">Z{cursorInfo.zoom.toFixed(1)}</span>
-          <span className="truncate">
-            {cursorInfo.lon.toFixed(4)}°E, {cursorInfo.lat.toFixed(4)}°N
-          </span>
+          <MapCoordinates key={sheetCrs} mapRef={mapRef} cursor={cursor} crs={sheetCrs} />
           <div className="relative shrink-0">
             <button
               ref={crsTriggerRef}
@@ -1366,7 +1436,7 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#cbd5d0] bg-white hover:border-[#0f766e] hover:text-[#0f766e] text-[#172126] cursor-pointer transition-colors"
               title={`切换坐标系 / 目标投影（当前：${activeCrs}）`}
             >
-              <span>{activeCrsLabel || formatCrsShortLabel(activeCrs, customCrsPresets)}</span>
+              <span>{activeCrs === "auto_utm" && sheetCrs !== activeCrs ? sheetCrs : activeCrsLabel || formatCrsShortLabel(activeCrs, customCrsPresets)}</span>
               <span aria-hidden="true" className="text-[9px] text-[#6c7b82]">▾</span>
             </button>
             {crsMenuOpen &&
@@ -1398,7 +1468,7 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
                     </button>
                   </div>
                   <p className="text-[10px] text-amber-700 bg-amber-50/80 border border-amber-200/70 rounded px-2 py-1 leading-relaxed">
-                    注：所选坐标系仅用于正式出图与图层重投影，交互底图暂不支持投影效果预览，可通过下图了解实时投影预览。
+                    状态栏实时显示目标坐标，悬停可查看经纬度。交互底图保留原投影，正式出图时转换数据。
                   </p>
                   <div className="grid grid-cols-[1fr_248px] gap-3 items-start">
                     <div className="space-y-2 min-w-0">
@@ -1531,7 +1601,7 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
                       setCrsValidating(true);
                       setCrsError(null);
                       try {
-                        const res = await api.validateCrs({ crs: raw, lon: cursorInfo.lon, lat: cursorInfo.lat });
+                        const res = await api.validateCrs({ crs: raw, lon: cursor.current.lon, lat: cursor.current.lat });
                         const label = customCrsName.trim() || res.resolved_crs;
                         setActiveCrs(res.resolved_crs, label);
                         setToast(`已切换出图坐标系：${label} (${res.resolved_crs})`);
@@ -1585,7 +1655,7 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
                           setCrsValidating(true);
                           setCrsError(null);
                           try {
-                            const res = await api.validateCrs({ crs: raw, lon: cursorInfo.lon, lat: cursorInfo.lat });
+                            const res = await api.validateCrs({ crs: raw, lon: cursor.current.lon, lat: cursor.current.lat });
                             const saved = addCustomCrsPreset({
                               label: customCrsName.trim() || res.name || res.resolved_crs,
                               value: res.resolved_crs,
@@ -1614,20 +1684,20 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
         </div>
         {activeVecLayer && (
           <button
-            onClick={() => setAttrLayerPath(attrLayerPath ? null : activeVecLayer.path)}
+            onClick={() => setAttrLayerPath(attrLayerPath === activeVecLayer.path ? null : activeVecLayer.path)}
             className="px-2 py-0.5 rounded border border-[#d8e0dc] bg-white hover:border-[#99d5cd] text-[#172126] text-[11px]"
           >
-            {attrLayerPath ? "收起属性表" : "属性表"}
+            {attrLayerPath === activeVecLayer.path ? "收起属性表" : "属性表"}
           </button>
         )}
       </div>
 
       {/* Collapsible Attribute Table Drawer */}
       {attrLayerPath && (
-        <div className="h-56 border-t border-slate-300 bg-white flex flex-col shrink-0 text-xs">
+        <div className="h-[min(28vh,14rem)] border-t border-slate-300 bg-white flex flex-col shrink-0 text-xs">
           <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
             <span className="font-semibold text-slate-700 truncate">
-              属性表：{formatLayerDisplayName(attrLayerPath)}（共 {attrTotal} 条）
+              属性表：{formatLayerDisplayName(attrLayerPath)}（{attrTruncated ? "前 5 万行预览 · " : "共 "}{attrTotal} 条）
             </span>
             <div className="flex items-center gap-2">
               {highlightedFeature && (
@@ -1638,7 +1708,13 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
                   清除高亮 (#{highlightedFeature.fid})
                 </button>
               )}
+              {(attrTotal > 50 || attrPage > 1) && <>
+                <button disabled={attrPage <= 1} onClick={() => setAttrPage((page) => page - 1)}>上一页</button>
+                <span>第 {attrPage} 页</span>
+                <button disabled={attrPage * 50 >= attrTotal} onClick={() => setAttrPage((page) => page + 1)}>下一页</button>
+              </>}
               <input
+                aria-label="筛选属性"
                 value={attrQuery}
                 onChange={(e) => {
                   setAttrQuery(e.target.value);
@@ -1671,7 +1747,20 @@ export function MapCanvas({ onSwitchFolder }: { onSwitchFolder: () => void }) {
                       onClick={() => void highlightAttributeRow(attrLayerPath, row._fid, row._bbox_wgs84)}
                       className={`cursor-pointer ${isHl ? "bg-amber-100/80" : "hover:bg-sky-50"}`}
                     >
-                      <td className="px-2 py-1 font-mono text-sky-700">{row._fid}</td>
+                      <td className="px-2 py-1 font-mono text-sky-700 whitespace-nowrap">
+                        {tableLayer && <input type="checkbox" className="mr-2 align-middle accent-[#0f766e]"
+                          aria-label={"选择要素 " + row._fid}
+                          checked={tableLayer.id === activeLayerId && selectedFids.includes(row._fid)}
+                          onClick={(event) => event.stopPropagation()}
+                          onChange={(event) => {
+                            const ids = activeLayerId === tableLayer.id ? selectedFids : [];
+                            setActiveLayerId(tableLayer.id);
+                            setSelectedFids(event.target.checked ? [...ids, row._fid] : ids.filter((fid) => fid !== row._fid));
+                            if (event.target.checked) void highlightAttributeRow(attrLayerPath, row._fid, row._bbox_wgs84);
+                            else if (isHl) clearHighlight();
+                          }} />}
+                        {row._fid}
+                      </td>
                       {attrFields.map((f) => (
                         <td key={f} className="px-2 py-1 max-w-[180px] truncate">{String(row[f] ?? "")}</td>
                       ))}

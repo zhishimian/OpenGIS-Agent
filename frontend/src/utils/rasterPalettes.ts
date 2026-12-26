@@ -17,6 +17,17 @@ export interface DiscreteRasterRamp {
   colors: string[];
 }
 
+export interface CustomRasterRamp {
+  id: string;
+  label: string;
+  category: "sequential";
+  stops: string[];
+  css: string;
+}
+
+const CUSTOM_RAMP_PREFIX = "ogis_custom_";
+const CUSTOM_RAMP_STORAGE_KEY = "opengis.customRasterRamps.v1";
+
 export const RAMP_CATEGORY_TABS: Array<{ id: "all" | RampCategory; label: string }> = [
   { id: "all", label: "全部" },
   { id: "sequential", label: "顺序" },
@@ -83,7 +94,7 @@ export const CONTINUOUS_RASTER_RAMPS: ContinuousRasterRamp[] = [
   makeRamp("carto_earth", "大地两极", "diverging", ["#a16928", "#bd925a", "#d6bd8d", "#edeac2", "#b5c8b8", "#79a7ac", "#2887a1"]),
   makeRamp("carto_temps", "冷暖温度", "diverging", ["#009392", "#39b185", "#9ccb86", "#e9e29c", "#eeb479", "#e88471", "#cf597e"]),
   makeRamp("RdYlBu", "RdYlBu", "diverging", ["#a50026", "#fdae61", "#ffffbf", "#abd9e9", "#313695"]),
-  makeRamp("RdBu_r", "RdBu_r", "diverging", ["#053061", "#4393c3", "#f7f7f7", "#d6604d", "#67001f"]),
+  makeRamp("RdBu", "RdBu", "diverging", ["#67001f", "#d6604d", "#f7f7f7", "#4393c3", "#053061"]),
   makeRamp("PiYG", "粉绿发散", "diverging", ["#8e0152", "#de77ae", "#f7f7f7", "#7fbc41", "#276419"]),
   makeRamp("BrBG", "棕青发散", "diverging", ["#543005", "#bf812d", "#f5f5f5", "#35978f", "#003c30"]),
   makeRamp("coolwarm", "冷暖对比", "diverging", ["#3b4cc0", "#8fb1fe", "#dddddd", "#f4987a", "#b40426"]),
@@ -130,6 +141,78 @@ export const DISCRETE_RASTER_RAMPS: DiscreteRasterRamp[] = [
 const DISCRETE_MAP = new Map(DISCRETE_RASTER_RAMPS.map((r) => [r.id, r]));
 const CONTINUOUS_MAP = new Map(CONTINUOUS_RASTER_RAMPS.map((r) => [r.id, r]));
 
+function normalizeRampStops(stops: string[]): string[] | null {
+  if (stops.length < 2 || stops.length > 12) return null;
+  const normalized = stops.map((stop) => stop.trim().toUpperCase());
+  return normalized.every((stop) => /^#[0-9A-F]{6}$/.test(stop)) ? normalized : null;
+}
+
+export function createCustomRampId(stops: string[]): string | null {
+  const normalized = normalizeRampStops(stops);
+  return normalized ? `${CUSTOM_RAMP_PREFIX}${normalized.map((stop) => stop.slice(1)).join("_")}` : null;
+}
+
+export function getCustomRampStops(id: string): string[] | null {
+  const { base } = stripCmapReverse(id);
+  if (!base.startsWith(CUSTOM_RAMP_PREFIX)) return null;
+  const encoded = base.slice(CUSTOM_RAMP_PREFIX.length).split("_");
+  if (encoded.length < 2 || encoded.length > 12 || !encoded.every((stop) => /^[0-9A-Fa-f]{6}$/.test(stop))) return null;
+  return encoded.map((stop) => `#${stop.toUpperCase()}`);
+}
+
+export function readCustomRasterRamps(): CustomRasterRamp[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_RAMP_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap((item): CustomRasterRamp[] => {
+      if (!item || typeof item !== "object") return [];
+      const candidate = item as { label?: unknown; stops?: unknown };
+      if (typeof candidate.label !== "string" || !Array.isArray(candidate.stops) || !candidate.stops.every((stop) => typeof stop === "string")) return [];
+      const stops = normalizeRampStops(candidate.stops as string[]);
+      const id = stops && createCustomRampId(stops);
+      if (!stops || !id) return [];
+      return [{ id, label: candidate.label.slice(0, 40) || "自定义色带", category: "sequential", stops, css: `linear-gradient(90deg,${stops.join(",")})` }];
+    }).slice(0, 40);
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomRasterRamp(label: string, stops: string[]): CustomRasterRamp | null {
+  const normalized = normalizeRampStops(stops);
+  const id = normalized && createCustomRampId(normalized);
+  if (!normalized || !id || typeof window === "undefined") return null;
+  const ramp: CustomRasterRamp = {
+    id,
+    label: label.trim().slice(0, 40) || "自定义色带",
+    category: "sequential",
+    stops: normalized,
+    css: `linear-gradient(90deg,${normalized.join(",")})`,
+  };
+  const ramps = readCustomRasterRamps().filter((item) => item.id !== id);
+  try {
+    window.localStorage.setItem(CUSTOM_RAMP_STORAGE_KEY, JSON.stringify([ramp, ...ramps].slice(0, 40)));
+  } catch {
+    return null;
+  }
+  return ramp;
+}
+
+export function deleteCustomRasterRamp(id: string): CustomRasterRamp[] {
+  const ramps = readCustomRasterRamps().filter((item) => item.id !== id);
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(CUSTOM_RAMP_STORAGE_KEY, JSON.stringify(ramps));
+    } catch {
+      // Keep the in-memory list usable when browser storage is unavailable.
+    }
+  }
+  return ramps;
+}
+
 export function stripCmapReverse(id: string): { base: string; reversed: boolean } {
   const clean = (id || "").trim();
   if (clean.endsWith("_r") && clean.length > 2) {
@@ -142,6 +225,11 @@ export function isDiscreteColormap(id: string): boolean {
   return DISCRETE_MAP.has(stripCmapReverse(id).base);
 }
 
+export function supportsRasterCenter(band: number, colormap: string, method?: RasterClassifyMethod): boolean {
+  return band !== 0 && (!method || method === "continuous") &&
+    CONTINUOUS_MAP.get(stripCmapReverse(colormap).base)?.category === "diverging";
+}
+
 export function getDiscreteColors(id: string): string[] | null {
   const { base, reversed } = stripCmapReverse(id);
   const cols = DISCRETE_MAP.get(base)?.colors;
@@ -149,26 +237,32 @@ export function getDiscreteColors(id: string): string[] | null {
   return reversed ? [...cols].reverse() : cols;
 }
 
-export function getContinuousCss(id: string): string {
+function continuousStops(id: string): string[] {
   const { base, reversed } = stripCmapReverse(id);
-  const entry = CONTINUOUS_MAP.get(base) ?? CONTINUOUS_MAP.get("viridis")!;
-  if (!reversed) return entry.css;
-  return `linear-gradient(90deg,${[...entry.stops].reverse().join(",")})`;
+  const stops = getCustomRampStops(base) ?? CONTINUOUS_MAP.get(base)?.stops ?? CONTINUOUS_MAP.get("viridis")!.stops;
+  return reversed ? [...stops].reverse() : stops;
+}
+
+export function getContinuousCss(id: string): string {
+  const stops = getDiscreteColors(id) ?? continuousStops(id);
+  return "linear-gradient(90deg," + stops.join(",") + ")";
 }
 
 export function getSteppedColors(id: string, count: number = 5): string[] {
-  const { base, reversed } = stripCmapReverse(id);
   const k = Math.max(2, Math.min(12, count));
-  const disc = DISCRETE_MAP.get(base)?.colors;
-  if (disc && disc.length > 0) {
-    const src = reversed ? [...disc].reverse() : disc;
-    return Array.from({ length: k }, (_, i) => src[i % src.length]);
-  }
-  const contRaw = CONTINUOUS_MAP.get(base)?.stops ?? CONTINUOUS_MAP.get("viridis")!.stops;
-  const cont = reversed ? [...contRaw].reverse() : contRaw;
-  if (cont.length === 1) return Array(k).fill(cont[0]);
+  const discrete = getDiscreteColors(id);
+  if (discrete) return Array.from({ length: k }, (_, i) => discrete[i % discrete.length]);
+  // Sample the entire ramp, including intermediate shades when classes outnumber stops.
+  const stops = continuousStops(id);
   return Array.from({ length: k }, (_, i) => {
-    const pos = Math.round((i / (k - 1)) * (cont.length - 1));
-    return cont[pos];
+    const pos = (i * (stops.length - 1)) / (k - 1);
+    const left = Math.floor(pos);
+    if (left === pos) return stops[left];
+    const channel = (hex: string, offset: number) => parseInt(hex.slice(offset, offset + 2), 16);
+    return "#" + [1, 3, 5].map((offset) => {
+      const a = channel(stops[left], offset);
+      const b = channel(stops[left + 1], offset);
+      return Math.round(a + (b - a) * (pos - left)).toString(16).padStart(2, "0");
+    }).join("");
   });
 }

@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react";
-import { Send } from "lucide-react";
+import { api } from "../api/client";
+import { computeLayersUnionBbox } from "../utils/layerOrder";
+import { sheetLayer, sheetLimitation } from "../utils/localSheet";
+import { Loader2, Sparkles } from "lucide-react";
 import { useStudioStore } from "../store/useStudioStore";
-import { BASEMAP_OPTIONS, type StudioPreferences } from "../types/studio";
+import { BASEMAP_OPTIONS, type StudioPreferences, type EnvInfo, type LayoutFirstPass } from "../types/studio";
 import { missingBasemapProvider } from "../utils/basemap";
 import { getContinuousCss } from "../utils/rasterPalettes";
-import { CRS_GROUPS, CRS_PRESETS, type CrsPreset } from "../utils/crsPresets";
+import { CRS_GROUPS, CRS_PRESETS, resolveSheetCrs, type CrsPreset } from "../utils/crsPresets";
 import {
   JOURNAL_CANVAS_PRESETS,
   LABEL_LANGUAGE_OPTIONS,
@@ -23,6 +26,7 @@ export interface LayoutComposerLayerSummary {
   path: string;
   name: string;
   kind: string;
+  useStyle?: boolean;
   band?: number;
   colormap?: string;
   classifyMethod?: string;
@@ -70,22 +74,19 @@ export function buildLayoutComposerPrompt(params: LayoutComposerPromptParams): s
     ? "- 图题：无（科研论文配图模式，不要绘制图内主标题，也不要在顶部预留标题空白）"
     : params.title.trim()
       ? `- 标题：${params.title.trim()}`
-      : null;
+      : "- 图题：按数据命名";
 
   const presetHit = params.canvasPreset ? JOURNAL_CANVAS_PRESETS.find((p) => p.id === params.canvasPreset) : undefined;
   const canvasLine =
     presetHit && presetHit.id !== "auto" && presetHit.id !== "custom"
       ? `- 画布尺寸预设：${presetHit.label}`
       : null;
-  const layerLines =
-    params.targetLayerSummaries && params.targetLayerSummaries.length > 0
-      ? params.targetLayerSummaries.map((l) => {
-          if (l.kind === "raster") {
-            return `  * [栅格] ${l.name} (${l.path})：波段=${l.band ?? 1}，色带=${l.colormap || "auto"}，分类=${l.classifyMethod || "continuous"}`;
-          }
-          return `  * [矢量] ${l.name} (${l.path})：样式=${l.vectorStyleMode || "single"}${l.styleField ? `，字段=${l.styleField}` : ""}${l.vectorClassifyMethod ? `，分类=${l.vectorClassifyMethod}` : ""}${l.vectorColormap ? `，色带=${l.vectorColormap}` : ""}`;
-        })
-      : [];
+  // selected_layers and the opt-in styles already travel in workspace_context.
+  const layerLines = (params.targetLayerSummaries ?? []).flatMap((layer, i) => {
+    if (params.palette === "follow_layers" && layer.useStyle) return [];
+    const source = layer.kind === "raster" ? "波段=" + (layer.band ?? 1) : layer.styleField ? "字段=" + layer.styleField : "";
+    return source ? ["#" + (i + 1) + " " + source] : [];
+  });
 
   const parts = [
     `按以下规格绘制出版级地图：`,
@@ -93,25 +94,24 @@ export function buildLayoutComposerPrompt(params: LayoutComposerPromptParams): s
     canvasLine,
     paletteLine,
     `- 指北针/比例尺：${northPart}；${scalePart}`,
-    !params.showGraticule ? "- 经纬网：不绘制（graticule=False）" : null,
+    !params.showGraticule ? "- 经纬网：不绘制（graticule=False）" : "- 经纬网：绘制",
     `- 注记语言：${params.lang}`,
-    params.targetCrs ? `- 目标投影/CRS：${params.targetCrs}（出图前将全部矢量和栅格统一重投影至该坐标系）` : null,
+    params.targetCrs && !params.targetLayers.length ? `- 目标投影/CRS：${params.targetCrs}（出图前将全部矢量和栅格统一重投影至该坐标系）` : null,
     titleLine,
     params.includeBasemap && params.availableBasemap
       ? `- 将当前底图纳入主图框底层。设置主图框范围和 CRS 后调用 add_tile_basemap(ax, crs, basemap="${params.basemap}", labels=${params.basemapLabels ? "True" : "False"}, hillshade=${params.hillshadeOverlay ? "True" : "False"})，密钥从工作台设置读取。保留上层矢量和文字可编辑。`
       : null,
     params.includeBasemap && !params.availableBasemap ? "- 当前底图不可用，跳过在线底图。" : null,
-    layerLines.length > 0
-      ? `- 目标图层：\n${layerLines.join("\n")}`
-      : params.targetLayers.length
-        ? `- 优先使用当前图层：${params.targetLayers.join(", ")}`
-        : null,
-    `以上参数已由用户明确指定，请直接复用已提供路径与样式一次性编写绘图脚本并导出 PNG/SVG，仅需 1 次 read_image 复核无遮挡冲突即可交付，避免不必要的重复探查与多轮试错。`,
+    params.targetLayers.length ? "按 selected_layers 从上到下叠放。" + layerLines.join("，") : null,
+    "复用工作区投影、样式及版式函数，导出可重绘 PNG/SVG，审图通过即交付。",
   ].filter(Boolean);
   return parts.join("\n");
 }
 
+type FormParams = Omit<LayoutComposerPromptParams, "targetLayers" | "availableBasemap" | "basemap" | "basemapLabels" | "hillshadeOverlay">;
+
 export interface OptedInLayerSwatch {
+  path: string;
   name: string;
   kind: "raster" | "vector";
   colormap?: string;
@@ -132,6 +132,12 @@ export function LayoutComposerForm({
   onChangeActiveCrs,
   onDeleteCustomCrs,
   onSubmitPrompt,
+  onRenderLocal,
+  localReason,
+  localBusy,
+  credentials,
+  onConnect,
+  inputs,
 }: {
   preferences?: StudioPreferences | null;
   hasOptedInRasterColormap?: boolean;
@@ -145,16 +151,26 @@ export function LayoutComposerForm({
   customCrsPresets?: CrsPreset[];
   onChangeActiveCrs?: (crs: string) => void;
   onDeleteCustomCrs?: (id: string) => void;
-  onSubmitPrompt: (params: Omit<LayoutComposerPromptParams, "targetLayers" | "availableBasemap" | "basemap" | "basemapLabels" | "hillshadeOverlay">) => void | Promise<void>;
+  onSubmitPrompt: (params: FormParams) => void | Promise<void>;
+  onRenderLocal?: (params: FormParams, firstPass: LayoutFirstPass) => Promise<void>;
+  localReason?: string | null;
+  localBusy?: LayoutFirstPass | null;
+  credentials?: EnvInfo["credentials"];
+  onConnect?: () => void;
+  inputs?: React.ReactNode;
 }) {
+  const [preview, setPreview] = useState(false);
+  const sendPreview = Boolean(preview && credentials?.supports_images);
+  useEffect(() => setPreview(false), [credentials?.model, credentials?.base_url]);
   const [includeBasemap, setIncludeBasemap] = useState(false);
   const [canvasPreset, setCanvasPreset] = useState<string>("auto");
   const basemapLabel = BASEMAP_OPTIONS.find(([id]) => id === basemap)?.[1] ?? basemap;
   const availableBasemap = !missingProvider && (basemap !== "offline" || hillshadeOverlay);
 
   const hasOptedInAny = hasOptedInRasterColormap || optedInLayers.length > 0;
-  const [skeleton, setSkeleton] = useState("study_area");
-  const [palette, setPalette] = useState(() => (hasOptedInAny ? "follow_layers" : "auto"));
+  const [skeleton, setSkeleton] = useState("thematic");
+  const [preferredPalette, setPalette] = useState<"auto" | "follow_layers">("follow_layers");
+  const palette = hasOptedInAny ? preferredPalette : "auto";
   const [northStyle, setNorthStyle] = useState<string>(() => preferences?.north_style ?? "compass_star");
   const [scaleStyle, setScaleStyle] = useState<string>(() => preferences?.scale_style ?? "cartographic");
   const [lang, setLang] = useState<string>(() => mapLabelLanguage(preferences?.label_language));
@@ -177,15 +193,7 @@ export function LayoutComposerForm({
     preferences?.show_graticule,
   ]);
 
-  useEffect(() => {
-    if (hasOptedInAny) {
-      setPalette("follow_layers");
-    }
-  }, [hasOptedInAny]);
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await onSubmitPrompt({
+  const formParams: FormParams = {
       skeleton,
       palette,
       northStyle,
@@ -197,77 +205,20 @@ export function LayoutComposerForm({
       includeBasemap,
       targetCrs: activeCrs,
       canvasPreset,
-    });
   };
+  const disabledReason = skeleton !== "thematic" ? "多面板和复合版式请交给 Agent。" : includeBasemap
+    ? "在线底图请交给 Agent。" : localReason;
 
   return (
-    <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
+    <form onSubmit={(event) => event.preventDefault()} className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
+      {inputs}
       <div className="space-y-1">
         <label className="block text-[11px] font-medium text-[#4b5b63]">版式骨架</label>
-        <select value={skeleton} onChange={(e) => setSkeleton(e.target.value)} className="w-full h-7 px-2 rounded border border-[#d8e0dc] bg-white">
+        <select aria-label="版式骨架" value={skeleton} onChange={(e) => setSkeleton(e.target.value)} className="w-full h-7 px-2 rounded border border-[#d8e0dc] bg-white">
           <option value="study_area">三联研究区 (宏观+区域+主区)</option>
           <option value="thematic">专题分布图 (单/多面板)</option>
           <option value="composite">地图 + 统计复合版面</option>
         </select>
-      </div>
-
-      <div className="space-y-1.5">
-        <label className="block text-[11px] font-medium text-[#4b5b63]">配色方式</label>
-        <div className="space-y-1">
-          <label
-            className={`flex items-start gap-2 p-2 rounded border cursor-pointer text-[11px] ${
-              palette === "auto" ? "border-[#0f766e] bg-[#eaf5f3]/60 text-[#172126]" : "border-[#d8e0dc] bg-white text-[#4b5b63]"
-            }`}
-          >
-            <input
-              type="radio"
-              name="composer-palette-mode"
-              value="auto"
-              checked={palette === "auto"}
-              onChange={() => setPalette("auto")}
-              className="mt-0.5 accent-[#0f766e]"
-            />
-            <div>
-              <div className="font-medium">AI 自动科学配色</div>
-              <div className="text-[10px] text-[#6c7b82]">按数据类型与制图规范自动选色带</div>
-            </div>
-          </label>
-          <label
-            className={`flex items-start gap-2 p-2 rounded border cursor-pointer text-[11px] ${
-              palette === "follow_layers" ? "border-[#0f766e] bg-[#eaf5f3]/60 text-[#172126]" : "border-[#d8e0dc] bg-white text-[#4b5b63]"
-            }`}
-          >
-            <input
-              type="radio"
-              name="composer-palette-mode"
-              value="follow_layers"
-              checked={palette === "follow_layers"}
-              onChange={() => setPalette("follow_layers")}
-              className="mt-0.5 accent-[#0f766e]"
-            />
-            <div className="min-w-0 flex-1">
-              <div className="font-medium">沿用「符号系统」中已选图层配色</div>
-              {optedInLayers.length > 0 ? (
-                <div className="mt-1 flex flex-wrap gap-1">
-                  {optedInLayers.map((lyr) => (
-                    <span
-                      key={lyr.name}
-                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-[#d8e0dc] text-[10px] max-w-full"
-                    >
-                      <span
-                        className="w-4 h-2 rounded-[1px] shrink-0 border border-black/10"
-                        style={{ background: lyr.colormap ? getContinuousCss(lyr.colormap) : lyr.color || "#0f766e" }}
-                      />
-                      <span className="truncate">{lyr.name}</span>
-                    </span>
-                  ))}
-                </div>
-              ) : (
-                <div className="mt-0.5 text-[10px] text-amber-700">尚未在符号系统中勾选自定义出图配色，将自动配色</div>
-              )}
-            </div>
-          </label>
-        </div>
       </div>
 
       <div className="space-y-1">
@@ -352,20 +303,6 @@ export function LayoutComposerForm({
         </select>
       </div>
 
-      <div className="space-y-1">
-        <label className="block text-[11px] font-medium text-[#4b5b63]">图面语言</label>
-        <select value={lang} onChange={(e) => setLang(e.target.value)} className="w-full h-7 px-2 rounded border border-[#d8e0dc] bg-white">
-          {LABEL_LANGUAGE_OPTIONS.map(([val, label]) => {
-            const mapped = val === "中文" ? "全图中文" : val === "英文" ? "全图英文" : val;
-            return (
-              <option key={val} value={mapped}>
-                {label}
-              </option>
-            );
-          })}
-        </select>
-      </div>
-
       <div className="space-y-1.5">
         <label className="flex items-center gap-2 text-[11px] font-medium text-[#4b5b63] cursor-pointer">
           <input
@@ -415,20 +352,132 @@ export function LayoutComposerForm({
         )}
       </div>
 
-      <button
-        type="submit"
-        disabled={busy}
-        className="w-full h-8 rounded bg-[#0f766e] hover:bg-[#115e59] disabled:opacity-40 text-white font-medium flex items-center justify-center gap-1.5 cursor-pointer"
-      >
-        <Send size={13} />
-        <span>交给 Agent 出图</span>
-      </button>
+      <details className="space-y-2">
+        <summary className="cursor-pointer text-[11px] font-medium text-[#4b5b63]">完整 Agent 专用设置 · 配色与语言</summary>
+        <div className="space-y-1.5">
+          <label className="block text-[11px] font-medium text-[#4b5b63]">Agent 配色方式</label>
+          <div className="space-y-1">
+            <label
+              className={`flex items-start gap-2 p-2 rounded border cursor-pointer text-[11px] ${
+                palette === "auto" ? "border-[#0f766e] bg-[#eaf5f3]/60 text-[#172126]" : "border-[#d8e0dc] bg-white text-[#4b5b63]"
+              }`}
+            >
+              <input
+                type="radio"
+                name="composer-palette-mode"
+                value="auto"
+                checked={palette === "auto"}
+                onChange={() => setPalette("auto")}
+                className="mt-0.5 accent-[#0f766e]"
+              />
+              <div>
+                <div className="font-medium">AI 自动科学配色</div>
+                <div className="text-[10px] text-[#6c7b82]">按数据类型与制图规范自动选色带</div>
+              </div>
+            </label>
+            <label
+              className={`flex items-start gap-2 p-2 rounded border cursor-pointer text-[11px] ${
+                palette === "follow_layers" ? "border-[#0f766e] bg-[#eaf5f3]/60 text-[#172126]" : "border-[#d8e0dc] bg-white text-[#4b5b63]"
+              }`}
+            >
+              <input
+                type="radio"
+                name="composer-palette-mode"
+                value="follow_layers"
+                disabled={!hasOptedInAny}
+                checked={palette === "follow_layers"}
+                onChange={() => setPalette("follow_layers")}
+                className="mt-0.5 accent-[#0f766e]"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="font-medium">沿用「符号系统」中已选图层配色</div>
+                {optedInLayers.length > 0 ? (
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {optedInLayers.map((lyr) => (
+                      <span
+                        key={lyr.path}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-[#d8e0dc] text-[10px] max-w-full"
+                      >
+                        <span
+                          className="w-4 h-2 rounded-[1px] shrink-0 border border-black/10"
+                          style={{ background: lyr.colormap ? getContinuousCss(lyr.colormap) : lyr.color || "#0f766e" }}
+                        />
+                        <span className="truncate">{lyr.name}</span>
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="mt-0.5 text-[10px] text-amber-700">尚未在符号系统中勾选自定义出图配色，将自动配色</div>
+                )}
+              </div>
+            </label>
+          </div>
+        </div>
+
+        <div className="space-y-1">
+          <label className="block text-[11px] font-medium text-[#4b5b63]">Agent 图面语言</label>
+          <select value={lang} onChange={(e) => setLang(e.target.value)} className="w-full h-7 px-2 rounded border border-[#d8e0dc] bg-white">
+            {LABEL_LANGUAGE_OPTIONS.map(([val, label]) => {
+              const mapped = val === "中文" ? "全图中文" : val === "英文" ? "全图英文" : val;
+              return (
+                <option key={val} value={mapped}>
+                  {label}
+                </option>
+              );
+            })}
+          </select>
+        </div>
+      </details>
+
+      <div className="sticky -bottom-3 -mx-3 px-3 py-2 border-t border-[#dfded8] bg-[#fbfbfa] space-y-1.5">
+        {onRenderLocal && (disabledReason ? (
+          <p className="text-[11px] text-amber-800" role="status">{disabledReason}</p>
+        ) : credentials?.configured ? (
+          <>
+            <p className="text-[11px] leading-relaxed text-[#575650] break-words" role="status">
+              沿用地图符号，{sendPreview ? "发送版面摘要和缩略图" : "仅发送版面摘要"}给 {credentials.model}。后续手动重绘 0 Token。
+            </p>
+            {credentials.supports_images && (
+              <label className="flex items-center gap-1.5 text-[11px] cursor-pointer">
+                <input className="accent-[#0f766e]" type="checkbox" checked={preview} disabled={busy}
+                  onChange={(event) => setPreview(event.target.checked)} />
+                附带缩略图（含地图内容和文字）
+              </label>
+            )}
+            <button type="button" onClick={() => { void onRenderLocal(formParams, sendPreview ? "preview" : "summary"); setPreview(false); }}
+              disabled={busy} className="w-full h-8 rounded bg-[#0f766e] hover:bg-[#115e59] disabled:opacity-50 text-white font-medium flex items-center justify-center gap-1.5">
+              {localBusy && localBusy !== "none" ? <><Loader2 size={13} className="animate-spin" />正在出图与检查版面…</> : <><Sparkles size={13} />AI 首轮排版 · 1 次调用</>}
+            </button>
+          </>
+        ) : (
+          <p className="text-[11px] text-[#575650]">
+            {onConnect && <button type="button" onClick={onConnect} className="underline text-[#0f766e]">连接模型</button>}
+            {onConnect ? "后可用 AI 首轮排版。" : "尚未连接模型。"}本地出图沿用地图符号。
+          </p>
+        ))}
+        <div className={onRenderLocal && !disabledReason ? "grid grid-cols-2 gap-1.5" : "grid"}>
+          {onRenderLocal && !disabledReason && (
+            <button type="button" onClick={() => void onRenderLocal(formParams, "none")} disabled={busy}
+              className="min-h-8 rounded border border-[#aacac5] bg-white text-[#0f635b] hover:bg-[#eaf5f3] disabled:opacity-40 font-medium">
+              {localBusy === "none" ? "本地绘制中…" : "本地出图 · 0 Token"}
+            </button>
+          )}
+          <button type="button" onClick={() => void onSubmitPrompt(formParams)} disabled={busy}
+            title="完整 Agent 将按任务编写出图代码，可能多次调用模型"
+            className="min-h-8 rounded border border-[#d8e0dc] bg-white hover:bg-[#f4f7f6] disabled:opacity-40 text-[#172126] font-medium">
+            交给 Agent 出图
+          </button>
+        </div>
+      </div>
     </form>
   );
 }
 
-export function LayoutComposerPane() {
+export function LayoutComposerPane({ onOpenResult }: { onOpenResult: (path?: string, edit?: boolean) => void }) {
+  const [localBusy, setLocalBusy] = useState<LayoutFirstPass | null>(null);
   const {
+    activeSessionId, activeLayerId, selectedFids, drawnBboxWgs84, figureAnnotations,
+    setToast, setActiveTab, setSettingsOpen, projectDir,
     env,
     layers,
     figures,
@@ -449,16 +498,55 @@ export function LayoutComposerPane() {
   } = useStudioStore();
   const missingProvider = missingBasemapProvider(basemap, basemapConfig);
   const availableBasemap = !missingProvider && (basemap !== "offline" || hillshadeOverlay);
-  const hasOptedInRasterColormap = layers.some((l) => l.kind === "raster" && l.useColormapForExport === true);
-  const optedInLayers: OptedInLayerSwatch[] = layers
+  const targets = layers.filter((l) => selectedLayerPaths.length ? selectedLayerPaths.includes(l.path) : l.visible);
+  const hasOptedInRasterColormap = targets.some((l) => l.kind === "raster" && l.useColormapForExport === true);
+  const optedInLayers: OptedInLayerSwatch[] = targets
     .filter((l) => (l.kind === "raster" && l.useColormapForExport) || (l.kind === "vector" && l.useStyleForExport))
     .map((l) => ({
+      path: l.path,
       name: l.name,
       kind: l.kind,
       colormap: l.kind === "raster" ? l.colormap : l.vectorColormap,
       color: l.color,
     }));
   const hasPreviousLayout = figures.some((f) => f.layout_spec_path);
+  const sheetCrs = resolveSheetCrs(activeCrs, computeLayersUnionBbox(targets));
+  const localReason = selectedLayerPaths.length > targets.length ? "部分引用图层尚未加载。"
+    : drawnBboxWgs84 || figureAnnotations.length ? "已绘制范围或添加圈注，请清除后本地出图或使用 Agent。"
+    : hasPreviousLayout && inheritLayoutSpec ? "沿用上一版请使用 Agent，或直接在成图版面编辑。"
+    : sheetLimitation(targets, sheetCrs);
+
+  const renderLocal = async (params: FormParams, firstPass: LayoutFirstPass) => {
+    if (!activeSessionId || localBusy || busy || localReason) return;
+    const preset = JOURNAL_CANVAS_PRESETS.find((p) => p.id === params.canvasPreset);
+    const sameSession = () => {
+      const state = useStudioStore.getState();
+      return state.activeSessionId === activeSessionId && state.projectDir === projectDir;
+    };
+    setLocalBusy(firstPass);
+    try {
+      const result = await api.renderThematic({
+        session_id: activeSessionId, crs: sheetCrs, first_pass: firstPass,
+        layers: targets.map((layer) => sheetLayer(layer, activeLayerId, selectedFids)),
+        width_mm: preset?.width_mm, height_mm: preset?.height_mm,
+        title: params.showTitle ? params.title.trim() || targets[0].name : "",
+        north: params.northStyle, scale: params.scaleStyle, graticule: params.showGraticule,
+      });
+      if (!sameSession()) return;
+      if (result.usage) useStudioStore.setState({ usage: result.usage });
+      const response = await api.listFigures(activeSessionId);
+      if (!sameSession()) return;
+      const figure = response.figures.find((f) => f.directory === result.figure_dir);
+      useStudioStore.setState({ figures: response.figures });
+      onOpenResult(figure?.png_path ?? undefined, firstPass !== "none");
+      setActiveTab("figures");
+      if (firstPass === "none") setToast("本地已导出 PNG / SVG，可在「编辑布局」中继续修改 · 0 Token");
+    } catch (error) {
+      if (sameSession()) setToast(error instanceof Error ? error.message : "本地出图失败");
+    } finally {
+      setLocalBusy(null);
+    }
+  };
 
   return (
     <div className="flex flex-col h-full">
@@ -479,7 +567,20 @@ export function LayoutComposerPane() {
       preferences={env?.preferences}
       hasOptedInRasterColormap={hasOptedInRasterColormap}
       optedInLayers={optedInLayers}
-      busy={busy}
+      busy={busy || !!localBusy || !activeSessionId}
+      credentials={env?.credentials}
+      onConnect={() => setSettingsOpen(true, 0)}
+      localBusy={localBusy}
+      localReason={localReason}
+      onRenderLocal={renderLocal}
+      inputs={<div className="rounded border border-[#d8e0dc] bg-white p-2 space-y-1">
+        <div className="font-medium">出图范围 · {selectedLayerPaths.length ? "引用图层" : "可见图层"} ({targets.length})</div>
+        {targets.map((layer) => <div key={layer.id} title={layer.path} className="flex gap-1 text-[11px] text-[#575650]">
+          <span className="truncate flex-1">{layer.name}</span>
+          <span>{layer.id === activeLayerId && selectedFids.length ? "仅选中 " + selectedFids.length + " 项" : "全部"}</span>
+        </div>)}
+        {selectedFids.length > 0 && !targets.some((l) => l.id === activeLayerId) && <div className="text-amber-700">选中要素所属图层不在出图范围内</div>}
+      </div>}
       basemap={basemap}
       basemapLabels={basemapLabels}
       hillshadeOverlay={hillshadeOverlay}
@@ -489,13 +590,11 @@ export function LayoutComposerPane() {
       onChangeActiveCrs={setActiveCrs}
       onDeleteCustomCrs={removeCustomCrsPreset}
       onSubmitPrompt={async (formParams) => {
-        const targetLayers = selectedLayerPaths.length
-          ? selectedLayerPaths
-          : layers.filter((l) => l.visible).map((l) => l.path);
-        const targetLayerSummaries: LayoutComposerLayerSummary[] = layers
-          .filter((l) => targetLayers.includes(l.path))
+        const targetLayers = targets.map((l) => l.path);
+        const targetLayerSummaries: LayoutComposerLayerSummary[] = targets
           .map((l) => ({
             path: l.path,
+            useStyle: Boolean(l.kind === "raster" ? l.useColormapForExport : l.useStyleForExport),
             name: l.name,
             kind: l.kind,
             band: l.band,
@@ -516,7 +615,9 @@ export function LayoutComposerPane() {
           targetLayerSummaries,
         });
         setRightPaneTab("chat");
-        await sendMessage(prompt);
+        const useSelection = selectedFids.length > 0 && targets.some((l) => l.id === activeLayerId);
+        await sendMessage(useSelection ? prompt + "\n仅对 selected_feature_layer 按 selected_feature_ids 筛选。" : prompt,
+          formParams.palette === "follow_layers" ? "follow_layers" : "auto");
       }}
     />
     </div>

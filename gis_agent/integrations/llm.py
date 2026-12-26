@@ -86,7 +86,7 @@ def image_part(part: dict[str, Any]) -> dict[str, Any]:
 def chat(
     client: OpenAI, config: ModelConfig,
     messages: list[dict[str, Any]], schemas: list[dict[str, Any]],
-    *, max_tokens: int | None = None,
+    *, max_tokens: int | None = None, retry_transient: bool = True,
 ) -> ModelReply:
     view, _ = request_view(messages, config)
     fingerprint = {
@@ -117,7 +117,7 @@ def chat(
         except APIError as error:
             msg = str(error).lower()
             transient = any(k in msg for k in ("inappropriate", "rate", "429", "502", "503", "timeout", "temporarily"))
-            if attempt < 2 and transient:
+            if retry_transient and attempt < 2 and transient:
                 time.sleep(1.5 * (attempt + 1))
                 continue
             raise ModelError(str(error)) from error

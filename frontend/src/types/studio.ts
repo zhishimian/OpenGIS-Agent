@@ -83,6 +83,7 @@ export interface EnvInfo {
   };
   credentials: {
     configured: boolean;
+    supports_images?: boolean;
     source: string;
     provider: string;
     model: string;
@@ -119,6 +120,17 @@ export interface FigureSvgLayer {
   child_count: number;
 }
 
+export type LayoutFirstPass = "none" | "summary" | "preview";
+
+export interface LayoutReview {
+  status: "applied" | "unchanged" | "invalid" | "unavailable" | "rejected" | "failed";
+  preview?: boolean;
+  model?: string;
+  tokens?: number;
+  changed?: string[];
+  note?: string;
+}
+
 export interface FigureItem {
   id: string;
   name: string;
@@ -129,10 +141,12 @@ export interface FigureItem {
   preview_path: string | null;
   manifest_path: string | null;
   bytes: number;
+  layout_review?: LayoutReview;
   layout_diagnostics?: Record<string, any>;
   warnings?: string[];
   figure_meta?: { width_mm?: number; height_mm?: number; dpi?: number };
   svg_layers: FigureSvgLayer[];
+  current_formats?: string[];
   layout_spec_path?: string | null;
   has_layout_spec?: boolean;
 }
@@ -349,7 +363,10 @@ export interface LayoutSpec {
   initial_elements: LayoutElements;
 }
 
+export type LayoutRevision = Pick<LayoutSpec, "canvas" | "elements"> & { saved_at: string };
+
 export interface LayoutInfoResponse {
+  revisions?: LayoutRevision[];
   ok: boolean;
   figure_dir: string;
   layout_spec_path: string;
@@ -361,6 +378,8 @@ export interface LayoutInfoResponse {
 }
 
 export interface LayoutRenderResponse {
+  revisions?: LayoutRevision[];
+  svg_layers?: FigureSvgLayer[];
   ok: boolean;
   figure_dir: string;
   layout_spec_path: string;
@@ -399,6 +418,7 @@ export interface SavedLayoutSaveResponse {
 }
 
 export interface OpenedLayoutProject {
+  revisions?: LayoutRevision[];
   ok: boolean;
   name: string;
   path: string;
@@ -450,6 +470,7 @@ export interface LayerItem {
   styleField: string | null;
   breaks: number[];
   palette: string[];
+  vectorStatsState?: "loading" | "error" | "empty";
   vectorStyleMode?: VectorStyleMode;
   vectorClassifyMethod?: VectorClassifyMethod;
   vectorNumClasses?: number;
@@ -496,12 +517,18 @@ export interface SessionLayerRecord {
   color?: string;
   band?: number;
   colormap?: string;
+  vcenter?: number | null;
+  pointShape?: PointShape;
+  pointSize?: number;
+  pointStrokeColor?: string;
+  pointStrokeWidth?: number;
   classifyMethod?: RasterClassifyMethod;
   numClasses?: number;
   styleField?: string | null;
   vectorStyleMode?: VectorStyleMode | null;
   vectorClassifyMethod?: VectorClassifyMethod | null;
   vectorNumClasses?: number | null;
+  breaks?: number[] | null;
   vectorCategories?: string[] | null;
   vectorRange?: [number, number] | null;
   vectorColormap?: string | null;
@@ -517,6 +544,7 @@ export interface LayerStylePreference {
   field?: string;
   classify_method?: VectorClassifyMethod;
   num_classes?: number;
+  breaks?: number[];
   colormap?: string;
   color?: string;
 }
@@ -527,10 +555,6 @@ export interface LayerColormapPreference {
   band: number;
   colormap: string;
   vcenter?: number | null;
-  pointShape?: PointShape;
-  pointSize?: number;
-  pointStrokeColor?: string;
-  pointStrokeWidth?: number;
   discrete: boolean;
   classify_method?: RasterClassifyMethod;
   num_classes?: number;

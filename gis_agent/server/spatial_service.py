@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Iterator
 from contextlib import contextmanager
+from functools import lru_cache
 import hashlib
 import io
 import math
@@ -15,6 +16,17 @@ from gis_agent.runtime.inspect_fast import _clean_scalar, _inspect_raster_raster
 
 RASTER_DATA_CACHE_MAX_BYTES = 64 * 1024 * 1024
 RASTER_CACHE_MAX_BYTES = 64 * 1024 * 1024
+
+
+@lru_cache(maxsize=32)
+def _cursor_transform(crs: str):
+    from pyproj import CRS, Transformer
+
+    target = CRS.from_user_input(crs)
+    if not (target.is_projected or target.is_geographic):
+        raise ValueError("请选择平面投影或地理坐标系。")
+    unit = target.axis_info[0].unit_name if target.axis_info else ""
+    return Transformer.from_crs("EPSG:4326", target, always_xy=True), unit
 
 
 def _split_uri(raw_path: str) -> tuple[Path, str | None]:
@@ -131,7 +143,8 @@ def _compute_classification_breaks(raw_vals: Any, method: str, n_classes: int) -
     if not math.isfinite(vmax - vmin) or vmax <= vmin:
         return [vmin, vmin + 1.0]
 
-    sample = raw_vals[:: max(1, raw_vals.size // 4000)] if raw_vals.size > 4000 else raw_vals
+    # Jenks samples the sorted distribution internally. Other methods use all values.
+    sample = raw_vals
     m = method.strip().lower()
     if m == "equal_interval":
         return [float(x) for x in np.linspace(vmin, vmax, k + 1)]
@@ -168,15 +181,15 @@ def _compute_classification_breaks(raw_vals: Any, method: str, n_classes: int) -
     return [float(x) for x in np.linspace(vmin, vmax, k + 1)]
 
 
-def _read_csv_df(file_path: Path, *, nrows: int | None = None):
+def _read_csv_df(file_path: Path, *, nrows: int | None = None, columns: list[str] | None = None):
     import pandas as pd
 
     for enc in ("utf-8-sig", "utf-8", "gb18030"):
         try:
-            return pd.read_csv(file_path, nrows=nrows, encoding=enc)
+            return pd.read_csv(file_path, nrows=nrows, encoding=enc, usecols=columns)
         except UnicodeDecodeError:
             continue
-    return pd.read_csv(file_path, nrows=nrows, encoding="utf-8", encoding_errors="replace")
+    return pd.read_csv(file_path, nrows=nrows, encoding="utf-8", encoding_errors="replace", usecols=columns)
 
 
 def _detect_csv_lon_lat(fieldnames: list[str]) -> tuple[str | None, str | None]:
@@ -942,11 +955,14 @@ class SpatialService:
                         DIVERGING_PALETTES,
                         QUALITATIVE_PALETTES,
                         get_scientific_cmap,
+                        parse_custom_colormap,
                     )
 
                     def _resolve_any_cmap(name: str):
                         rev = name.endswith("_r") and len(name) > 2
                         base = name[:-2] if rev else name
+                        if parse_custom_colormap(name) is not None:
+                            return get_scientific_cmap("sequential", name), False, base
                         if base in QUALITATIVE_PALETTES:
                             cols = list(QUALITATIVE_PALETTES[base])
                             if rev:
@@ -1029,7 +1045,11 @@ class SpatialService:
                         rgba_u8 = np.clip(rgba * 255.0, 0, 255).astype(np.uint8)
                     elif active_method in {"jenks", "quantile", "equal_interval", "stddev"}:
                         k_cls = eff_classes or (len(cmap.colors) if is_qualitative else 5)
-                        edges = _compute_classification_breaks(raw_vals, active_method, k_cls)
+                        # Bound interactive raster work independently from full-column vector stats.
+                        sample = raw_vals[::max(1, raw_vals.size // 4000)]
+                        if sample.size != raw_vals.size:
+                            sample = np.append(sample, (dmin, dmax))
+                        edges = _compute_classification_breaks(sample, active_method, k_cls)
                         actual_k = max(1, len(edges) - 1)
                         if is_qualitative:
                             q_cols = list(cmap.colors)
@@ -1215,6 +1235,7 @@ class SpatialService:
         order: str = "asc",
         query: str | None = None,
         stats_field: str | None = None,
+        stats_only: bool = False,
         classify_method: str | None = None,
         num_classes: int | None = None,
         vcenter: float | None = None,
@@ -1224,8 +1245,21 @@ class SpatialService:
         import pyogrio
 
         file_path, layer_name = _split_uri(authorized_uri)
-        if file_path.suffix.lower() == ".csv":
-            df = _read_csv_df(file_path, nrows=MAX_CSV_PREVIEW_ROWS).copy()
+        truncated = False
+        if stats_only:
+            if not stats_field:
+                raise ValueError("字段统计需要指定字段名。")
+            # Symbol edits need neither geometry reprojection nor per-feature bounding boxes.
+            if file_path.suffix.lower() == ".csv":
+                df = _read_csv_df(file_path, columns=[stats_field])
+            else:
+                df = pyogrio.read_dataframe(str(file_path), layer=layer_name, columns=[stats_field], read_geometry=False)
+            if stats_field not in df.columns:
+                raise ValueError("统计字段不存在。")
+        elif file_path.suffix.lower() == ".csv":
+            df = _read_csv_df(file_path, nrows=MAX_CSV_PREVIEW_ROWS + 1)
+            truncated = len(df) > MAX_CSV_PREVIEW_ROWS
+            df = df.iloc[:MAX_CSV_PREVIEW_ROWS].copy()
             all_fields = [str(c) for c in df.columns]
             lon_col, lat_col = _detect_csv_lon_lat(all_fields)
             df["_fid"] = df.index.astype(int)
@@ -1270,9 +1304,10 @@ class SpatialService:
 
         stats_summary: dict[str, Any] | None = None
         if stats_field and stats_field in df.columns:
-            raw_col = df[stats_field]
+            raw_col = _read_csv_df(file_path, columns=[stats_field])[stats_field] if truncated else df[stats_field]
             non_null = raw_col.dropna()
             num_series = pd.to_numeric(raw_col, errors="coerce").dropna()
+            num_series = num_series[np.isfinite(num_series)]
             # Treat column as numeric when at least 80% of non-null values parse as finite numbers
             is_numeric = bool(len(non_null) > 0 and (len(num_series) / len(non_null)) >= 0.8)
             field_type = "numeric" if is_numeric else "categorical"
@@ -1347,6 +1382,9 @@ class SpatialService:
                     "total_unique": int(len(vc)),
                 }
 
+        if stats_only:
+            return {"stats": stats_summary}
+
         if query and query.strip():
             q = query.strip().lower()
             text_cols = [c for c in all_fields if c in df.columns]
@@ -1378,8 +1416,21 @@ class SpatialService:
             "page_size": page_size,
             "total": total,
             "rows": rows,
+            "truncated": truncated,
             "stats": stats_summary,
         }
+
+    def project_cursor(self, crs: str, lon: float, lat: float) -> dict[str, Any]:
+        if not (-180 <= lon <= 180 and -90 <= lat <= 90):
+            raise ValueError("经纬度超出范围。")
+        try:
+            transformer, unit = _cursor_transform(crs.strip())
+            x, y = transformer.transform(lon, lat, errcheck=True)
+        except Exception as exc:
+            raise ValueError("当前位置无法转换到目标坐标系。") from exc
+        if not math.isfinite(x) or not math.isfinite(y):
+            raise ValueError("当前位置超出投影范围。")
+        return {"x": x, "y": y, "unit": unit}
 
     def validate_crs(
         self,
